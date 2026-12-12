@@ -473,7 +473,7 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
             for integration in report.integrations.iter().take(6) {
                 lines.push(Line::from(vec![
                     Span::styled(format!("{} ", integration.name), theme::brand()),
-                    Span::styled(format!("{:?}", integration.status), theme::dim()),
+                    Span::styled(format!("{:?}", integration.state), theme::dim()),
                 ]));
                 lines.push(Line::from(truncate(&integration.next_step, 140)));
                 if !integration.markers.is_empty() {

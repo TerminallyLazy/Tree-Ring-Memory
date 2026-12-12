@@ -110,13 +110,20 @@ pub fn scan(request: IntegrationScanRequest) -> IntegrationScanActionReport {
 /// Reads activation state without opening or migrating the SQLite store.
 pub fn status(request: IntegrationStatusRequest) -> Result<IntegrationStatusActionReport, String> {
     let scan = scan_integrations(&request.source_root);
+    status_for_scan(request, &scan)
+}
+
+pub(crate) fn status_for_scan(
+    request: IntegrationStatusRequest,
+    scan: &IntegrationScanReport,
+) -> Result<IntegrationStatusActionReport, String> {
     let manifest = optional_manifest(&request.memory_root)?.filter(|manifest| {
         manifest.project_root_fingerprint == project_fingerprint(&request.source_root)
     });
     let now = Utc::now();
     let integrations = scan
         .integrations
-        .into_iter()
+        .iter().cloned()
         .map(|detected| {
             let activation = manifest
                 .as_ref()
@@ -133,8 +140,12 @@ pub fn status(request: IntegrationStatusRequest) -> Result<IntegrationStatusActi
             let missing_bridge = detected.is_candidate()
                 && activation.is_none()
                 && detected.state == ActivationState::ConfiguredAwaitingProof;
+            let damaged_bridge = activation.is_some_and(|record| {
+                !activation::bridge::bridge_files_match(&request.memory_root, record)
+            });
             let receipt = manifest
                 .as_ref()
+                .filter(|_| !damaged_bridge)
                 .and_then(|manifest| {
                     activation.map(|activation| {
                         verify_activation_receipts_at(
@@ -142,7 +153,7 @@ pub fn status(request: IntegrationStatusRequest) -> Result<IntegrationStatusActi
                             &detected.id,
                             manifest,
                             activation,
-                            Utc::now(),
+                            now,
                         )
                     })
                 })
@@ -156,7 +167,9 @@ pub fn status(request: IntegrationStatusRequest) -> Result<IntegrationStatusActi
             // before either a historical receipt or the configured state may
             // be reported. This prevents a stale receipt from outliving a
             // removed/disabled plugin descriptor.
-            let state = if detected.id == "agent-zero" {
+            let state = if damaged_bridge {
+                ActivationState::NeedsUserReview
+            } else if detected.id == "agent-zero" {
                 if detected.state == ActivationState::NeedsPlugin {
                     ActivationState::NeedsPlugin
                 } else if activation
@@ -215,7 +228,11 @@ pub fn status(request: IntegrationStatusRequest) -> Result<IntegrationStatusActi
                     })
                 })
                 .flatten();
-            let next_step = if missing_bridge && detected.id != "agent-zero" {
+            let next_step = if damaged_bridge {
+                "Managed files are missing or changed. Review the recorded paths before relying on past receipts.".into()
+            } else if missing_bridge && manifest.is_some() && matches!(detected.id.as_str(), "codex" | "claude-code") {
+                format!("No managed activation record. With the installed plugin, run tree-ring integrations enable-plugin --harness {}", detected.id)
+            } else if missing_bridge && detected.id != "agent-zero" {
                 "No managed activation record exists for this harness. Run `tree-ring init`; if existing project instructions or bridge files need review, preserve them and reconcile only Tree Ring's bounded references and hooks.".to_string()
             } else if stale_adapter && detected.id != "agent-zero" {
                 "The installed adapter definition is out of date. Review the managed hook files and activation manifest, then reconfigure them with this CLI; preserve the memory database.".to_string()
@@ -583,7 +600,7 @@ fn optional_manifest(memory_root: &Path) -> Result<Option<ActivationManifest>, S
     if !memory_root.join("activation.json").exists() {
         return Ok(None);
     }
-    activation::load_manifest(memory_root).map(Some)
+    activation::manifest::runtime_manifest(memory_root).map(Some)
 }
 
 fn ensure_manifest_project(
@@ -602,6 +619,9 @@ pub(crate) fn verify_activation_receipts(
     manifest: &ActivationManifest,
     harness: &activation::HarnessActivation,
 ) -> ReceiptVerification {
+    if !activation::bridge::bridge_files_match(memory_root, harness) {
+        return invalid_receipt(None, "recorded bridge files are missing or changed");
+    }
     verify_activation_receipts_at(memory_root, harness_id, manifest, harness, Utc::now())
 }
 
@@ -756,7 +776,7 @@ fn next_step_for_state(
                 .to_string()
         }
         ActivationState::ConfiguredAwaitingProof => {
-            format!("Open a new {harness_name} session in this project, then run `tree-ring integrations status --verbose` to verify lifecycle recall.")
+            format!("Review hook trust in {harness_name}. Open a new {harness_name} session in this project, then run `tree-ring integrations status --verbose` to verify lifecycle recall.")
         }
         _ => detected_next_step.to_string(),
     }
@@ -810,6 +830,10 @@ mod tests {
         fs::create_dir_all(&project_root).unwrap();
         let project = ActivationProject::from_project_root(&project_root);
         fs::create_dir_all(&project.memory_root).unwrap();
+        let skill = project_root.join(".agents/skills/tree-ring-memory/SKILL.md");
+        fs::create_dir_all(skill.parent().unwrap()).unwrap();
+        fs::write(skill, "fixture").unwrap();
+        use sha2::{Digest, Sha256};
         let mut harness = activation::HarnessActivation {
             state: ActivationState::ConfiguredAwaitingProof,
             adapter_capability: AdapterCapability::NativePreflight,
@@ -818,7 +842,7 @@ mod tests {
             bridge_path: Some(".agents/skills/tree-ring-memory/SKILL.md".to_string()),
             owned_files: vec![activation::manifest::OwnedBridgeFile {
                 path: ".agents/skills/tree-ring-memory/SKILL.md".to_string(),
-                sha256: "c".repeat(64),
+                sha256: format!("{:x}", Sha256::digest(b"fixture")),
             }],
             managed_blocks: Vec::new(),
         };

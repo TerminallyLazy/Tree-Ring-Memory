@@ -271,7 +271,9 @@ def validate_hook_script(path: Path, harness: str) -> None:
 def validate_hook_store_boundary(path: Path) -> None:
     """Uninitialized worktrees are quiet; existing roots retain CLI failures."""
     with tempfile.TemporaryDirectory(prefix="tree-ring-hook-boundary-") as temporary:
-        base = Path(temporary)
+        # Git emits a physical worktree admin path. macOS often supplies an
+        # aliased temporary directory, so start both checkouts at the same root.
+        base = Path(temporary).resolve()
         primary = base / "primary checkout"
         worktree = base / "linked worktree"
         primary.mkdir()

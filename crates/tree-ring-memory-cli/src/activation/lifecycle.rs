@@ -127,17 +127,13 @@ pub fn parse_lifecycle_hook(
                 .get("stop_hook_active")
                 .and_then(Value::as_bool)
                 .ok_or_else(|| "invalid lifecycle hook stdin".to_string())?;
-            let project_name = project
-                .project_root
-                .file_name()
-                .and_then(|name| name.to_str())
-                .filter(|name| !name.trim().is_empty())
-                .unwrap_or("project");
+            let project_name =
+                super::preflight::project_scope_name(project).map_err(|error| error.to_string())?;
             (
                 None,
                 Some(CaptureCheckpoint {
                     identity,
-                    project: normalized("project", project_name),
+                    project: normalized("project", &project_name),
                     checkpoint_id: Uuid::new_v4().hyphenated().to_string(),
                     stop_hook_active,
                 }),
@@ -170,8 +166,13 @@ pub fn render_capture_checkpoint(checkpoint: &CaptureCheckpoint) -> Result<Strin
         return Ok("{}".to_string());
     }
     let identity = &checkpoint.identity;
+    // Some hosts XML-escape the stop reason. Keep shell redirection and
+    // angle-bracket placeholders out of the command the model actually sees.
+    let runtime = PROJECT_RUNTIME.replace(" 2>/dev/null", "");
     let reason = format!(
-        "Tree Ring automatic capture checkpoint {checkpoint_id}. Before stopping, review only the durable outcomes already available in your working context. For zero to three genuinely reusable normal-sensitivity preferences, decisions, validated lessons, warnings, corrections, or future seeds, run one strict capture command per candidate:\n{PROJECT_RUNTIME}; \"$tree_ring\" --root \"$project_root/.tree-ring\" capture \"<concise summary>\" --event-type <preference|decision|lesson|warning|correction|seed> --ring <cambium|scar|seed> --project \"{project}\" --agent-profile \"{agent_profile}\" --workflow-id \"{workflow_id}\" --session-id \"{session_id}\" --operation-id auto-{checkpoint_id}-<1|2|3> --source-ref agent-checkpoint:{checkpoint_id}\nUse the same indexed operation ID only when retrying that same candidate. Use only `tree-ring capture` for this automatic checkpoint; `remember` and `evidence` remain separate manual surfaces. If nothing durable occurred, write nothing and finish; never invent memory. Never store raw prompts, transcripts, tool logs, secrets, or sensitive data, and do not start a background recorder. After this checkpoint, finish the response.",
+        "Tree Ring automatic capture checkpoint {checkpoint_id}. Review durable outcomes already in working context. For zero to three genuinely reusable normal-sensitivity facts, run one strict command per candidate. Supply a safely quoted SUMMARY and adjust the event type and ring as needed.\n\
+        {runtime}; \"$tree_ring\" --root \"$project_root/.tree-ring\" capture \"$SUMMARY\" --event-type decision --ring cambium --project \"{project}\" --agent-profile \"{agent_profile}\" --workflow-id \"{workflow_id}\" --session-id \"{session_id}\" --operation-id auto-{checkpoint_id}-1 --source-ref agent-checkpoint:{checkpoint_id}\n\
+        Use cambium for decision or preference, scar for warning, cambium or scar for lesson or correction, and seed for seed. Change the final operation ID slot from 1 to 2 or 3 for additional candidates. Reuse a slot only for a retry. Use only tree-ring capture. If nothing durable occurred, write nothing. Never store raw prompts, transcripts, tool logs, secrets, or sensitive data. Do not start a background recorder. Finish the response after this checkpoint.",
         checkpoint_id = checkpoint.checkpoint_id,
         project = checkpoint.project,
         agent_profile = identity.agent_profile,

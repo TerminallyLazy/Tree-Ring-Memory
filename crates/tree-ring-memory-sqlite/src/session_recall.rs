@@ -1,11 +1,11 @@
 use std::time::{Duration, Instant};
 
 use rusqlite::{params_from_iter, types::Value};
-use tree_ring_memory_core::{models::TreeRingResult, recall::search_queries, RecallScorer};
+use tree_ring_memory_core::{models::TreeRingResult, RecallScorer};
 
 use crate::{
-    ensure_recall_deadline, format_plain_text_fts_or_query, format_plain_text_fts_query, search,
-    sqlite_error_from_rusqlite, MemoryRetriever, RecallResult,
+    ensure_recall_deadline, ranked_search_queries, search, sqlite_error_from_rusqlite,
+    MemoryRetriever, RecallResult,
 };
 
 /// Visibility for an automatic session brief. Correlation fields on shared or
@@ -35,17 +35,12 @@ impl MemoryRetriever<'_> {
         self.with_recall_timeout(timeout, |deadline| {
             let query = query.map(str::trim).filter(|query| !query.is_empty());
             if let Some(query) = query {
-                for search_query in search_queries(query) {
-                    if let Some(fts) = format_plain_text_fts_query(&search_query) {
-                        let results =
-                            self.session_candidates(Some(&fts), query, scope, limit, deadline)?;
-                        if !results.is_empty() {
-                            return Ok(results);
-                        }
+                for fts in ranked_search_queries(query) {
+                    let results =
+                        self.session_candidates(Some(&fts), query, scope, limit, deadline)?;
+                    if !results.is_empty() {
+                        return Ok(results);
                     }
-                }
-                if let Some(fts) = format_plain_text_fts_or_query(query) {
-                    return self.session_candidates(Some(&fts), query, scope, limit, deadline);
                 }
                 return Ok(Vec::new());
             }
@@ -81,9 +76,11 @@ impl MemoryRetriever<'_> {
         sql.push_str(
             "memories.project IN (?, ?) AND memories.sensitivity = 'normal'
              AND memories.superseded_by IS NULL
-             AND (memories.expires_at IS NULL OR julianday(memories.expires_at) > julianday('now'))
-             AND NOT EXISTS (SELECT 1 FROM redaction_tombstones WHERE memory_id = memories.id)
-             AND (
+             ",
+        );
+        sql.push_str(search::CURRENT);
+        sql.push_str(
+            " AND (
                 memories.scope IN ('global', 'project', 'tool', 'eval', 'manual', 'dox', 'revolve')
                 OR (memories.scope = 'agent' AND memories.agent_profile = ?)
                 OR (memories.scope = 'workflow' AND memories.workflow_id = ?)
@@ -100,52 +97,59 @@ impl MemoryRetriever<'_> {
             ]
             .map(|value| Value::Text(value.to_string())),
         );
-        if fts.is_some() {
-            sql.push_str("ORDER BY rank, memories.id ");
+        let cap = limit.saturating_mul(128).clamp(256, 2048);
+        let order = if fts.is_some() {
+            "ORDER BY rank, memories.id"
         } else {
-            sql.push_str(
-                "ORDER BY CASE memories.ring WHEN 'scar' THEN 0 WHEN 'heartwood' THEN 1 ELSE 2 END,
-                 memories.salience DESC, memories.confidence DESC, memories.created_at DESC, memories.id ",
-            );
-        }
-        sql.push_str("LIMIT ?");
-        parameters.push(Value::Integer(
-            limit.saturating_mul(128).clamp(256, 2048) as i64
-        ));
-        let mut statement = self
-            .store
-            .connection
-            .prepare(&sql)
-            .map_err(sqlite_error_from_rusqlite)?;
-        let rows = statement
-            .query_map(params_from_iter(parameters), search::event_from_row)
-            .map_err(sqlite_error_from_rusqlite)?;
-        let mut results = Vec::new();
-        for row in rows {
-            ensure_recall_deadline(Some(deadline))?;
-            let memory = row.map_err(sqlite_error_from_rusqlite)??;
-            let mut score = RecallScorer::score(&memory, query).score;
-            if fts.is_none() {
-                score += match memory.ring.as_str() {
-                    "scar" => 0.2,
-                    "heartwood" => 0.15,
-                    _ => 0.0,
-                };
+            "ORDER BY CASE memories.ring WHEN 'scar' THEN 0 WHEN 'heartwood' THEN 1 ELSE 2 END,
+             memories.salience DESC, memories.confidence DESC, memories.created_at DESC, memories.id"
+        };
+        let fetch = |suffix: &str, count: usize| -> TreeRingResult<Vec<RecallResult>> {
+            let query_sql = format!("{sql} {suffix} LIMIT {count}");
+            let mut statement = self
+                .store
+                .connection
+                .prepare(&query_sql)
+                .map_err(sqlite_error_from_rusqlite)?;
+            let rows = statement
+                .query_map(params_from_iter(&parameters), search::event_from_row)
+                .map_err(sqlite_error_from_rusqlite)?;
+            let mut results = Vec::new();
+            for row in rows {
+                ensure_recall_deadline(Some(deadline))?;
+                let memory = row.map_err(sqlite_error_from_rusqlite)??;
+                let mut score = RecallScorer::score(&memory, query).score;
+                if fts.is_none() {
+                    score += match memory.ring.as_str() {
+                        "scar" => 0.2,
+                        "heartwood" => 0.15,
+                        _ => 0.0,
+                    };
+                }
+                results.push(RecallResult {
+                    memory,
+                    score,
+                    ranking: Default::default(),
+                });
             }
-            results.push(RecallResult {
-                memory,
-                score,
-                ranking: Default::default(),
-            });
+            Ok(results)
+        };
+        let mut results = fetch(order, cap)?;
+        // An entire candidate page can consist of repeats. Use the same scoped
+        // predicates to recover a decision that would otherwise miss ranking.
+        if fts.is_none()
+            && limit >= 2
+            && results.len() == cap
+            && !results.iter().any(search::is_decision)
+        {
+            results.extend(fetch(
+                "AND memories.event_type IN ('decision', 'correction', 'preference')
+                 ORDER BY memories.created_at DESC, memories.id",
+                1,
+            )?);
         }
         ensure_recall_deadline(Some(deadline))?;
-        results.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.memory.id.cmp(&right.memory.id))
-        });
-        results.truncate(limit);
+        search::select(&mut results, limit, fts.is_none());
         Ok(results)
     }
 }
@@ -281,6 +285,72 @@ mod tests {
             assert_eq!(results.len(), 1);
             assert_eq!(results[0].memory.id, "visible");
         }
+    }
+
+    #[test]
+    fn repeat_warnings_and_expired_rows_cannot_displace_a_current_decision() {
+        let mut store = SQLiteMemoryStore::open(":memory:").unwrap();
+        for i in 0..260 {
+            let mut warning = memory(&format!("warning-{i}"), "agent");
+            warning.event_type = "warning".into();
+            warning.ring = "scar".into();
+            warning.summary = "Avoid stale caches after a theme change.".into();
+            warning.session_id = Some(format!("old-{i}"));
+            store.put(&warning).unwrap();
+        }
+        let mut current = memory("current", "agent");
+        current.event_type = "decision".into();
+        current.summary = "Use the staged importer for region changes.".into();
+        store.put(&current).unwrap();
+        let mut old = memory("expired", "agent");
+        old.summary = "Use the retired Moonstone importer.".into();
+        old.expires_at = Some("2000-01-01T00:00:00Z".into());
+        store.put(&old).unwrap();
+        store
+            .consolidate(&tree_ring_memory_core::ConsolidationRequest::new("manual").unwrap())
+            .unwrap();
+        let retriever = MemoryRetriever::new(&store);
+        let startup = retriever
+            .recall_for_session_timeout(None, &scope(), 8, Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(startup.len(), 2);
+        assert!(startup.iter().any(|r| r.memory.id == "current"));
+        let short = retriever
+            .recall_for_session_timeout(None, &scope(), 2, Duration::from_secs(1))
+            .unwrap();
+        assert!(short.iter().any(|r| r.memory.id == "current"));
+        let query = "How to change regions?";
+        let task = retriever
+            .recall_for_session_timeout(Some(query), &scope(), 8, Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(task[0].memory.id, "current");
+        for (q, count) in [
+            ("Moonstone", 0),
+            ("theme change", 1),
+            (query, 1),
+            ("change tropical latitude", 0),
+        ] {
+            let results = retriever
+                .recall_with_options(q, &RecallOptions::default())
+                .unwrap();
+            assert_eq!(results.len(), count, "{q}");
+        }
+        assert!(store.supersede_current("current", "expired").is_err());
+        let mut replacement = current.clone();
+        replacement.id = "replacement".into();
+        replacement.project = Some("unrelated".into());
+        store.put(&replacement).unwrap();
+        assert!(store.supersede_current("current", "replacement").is_err());
+        replacement.id = "corrected".into();
+        replacement.project = current.project.clone();
+        replacement.summary = "Use the streaming importer for region changes.".into();
+        store.put(&replacement).unwrap();
+        store.supersede_current("current", "corrected").unwrap();
+        let updated = MemoryRetriever::new(&store)
+            .recall_for_session_timeout(Some(query), &scope(), 8, Duration::from_secs(1))
+            .unwrap();
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].memory.id, "corrected");
     }
 
     #[test]

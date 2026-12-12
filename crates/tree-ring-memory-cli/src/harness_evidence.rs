@@ -398,7 +398,7 @@ fn inspect_manifest(memory_root: &Path) -> ManifestInspection {
     if !memory_root.join("activation.json").exists() {
         return ManifestInspection::Missing;
     }
-    match tree_ring_memory_cli::activation::load_manifest(memory_root) {
+    match tree_ring_memory_cli::activation::manifest::runtime_manifest(memory_root) {
         Ok(manifest) => ManifestInspection::Valid(manifest),
         Err(_) => ManifestInspection::Invalid,
     }

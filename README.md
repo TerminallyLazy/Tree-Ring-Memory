@@ -106,7 +106,27 @@ tree-ring init
 tree-ring integrations status
 ```
 
-If memory seems silent, run `tree-ring integrations status --verbose`. The last
+With CLI 0.15.14, run `tree-ring doctor` from the checkout you want to
+inspect. It leaves uninitialized checkouts alone. The report shows the store,
+managed files, recent recall, current capture count and legacy records that may
+have missed the project. It never rewrites those records.
+
+If `init` preserved an existing `AGENTS.md` and Codex has no activation
+record, the installed Codex plugin can supply the hooks. Preview and enable
+that binding in this checkout only.
+
+```bash
+tree-ring integrations enable-plugin --harness codex --dry-run
+tree-ring integrations enable-plugin --harness codex
+```
+
+Review hook trust in the host, start a new session and run `tree-ring doctor`
+again. A receipt confirms that recall ran. To verify use, save a harmless
+project decision and ask a fresh session to apply it without repeating the answer.
+A later correction can replace the old decision with
+`tree-ring supersede OLD_ID REPLACEMENT_ID` after both records are saved.
+
+On earlier versions run `tree-ring integrations status --verbose`. The last
 recall result count distinguishes a successful empty recall from a hook that
 has never run. CLI 0.15.6 repairs cross-session startup recall and generated
 hooks for project-local installs; see the

@@ -12,6 +12,8 @@ The three workspace crates; root Cargo.toml owns their shared version and depend
 
 Core is the domain layer, SQLite owns persistence, CLI composes them. Avoid independent implementations of the same action.
 
+Keep project identity resolution in activation, shared query and visibility rules in SQLite, and claim grouping in core.
+
 ## Work Guidance
 
 Follow the relevant crate contract and keep protocol changes compatible or explicitly versioned.

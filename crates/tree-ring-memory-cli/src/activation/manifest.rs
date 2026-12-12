@@ -350,10 +350,18 @@ pub(crate) fn load_manifest_locked(project_fs: &ProjectFs) -> Result<ActivationM
     let bytes = project_fs
         .read_optional(Path::new(".tree-ring/activation.json"))?
         .ok_or_else(|| "activation manifest is unavailable".to_string())?;
-    let manifest: ActivationManifest = serde_json::from_slice(&bytes)
+    let mut manifest: ActivationManifest = serde_json::from_slice(&bytes)
         .map_err(|error| format!("invalid activation JSON: {error}"))?;
     validate_manifest(&manifest)?;
+    super::bridge::include_plugin_bindings(project_fs, &mut manifest)?;
     Ok(manifest)
+}
+
+/// Runtime-only view. Bridge publication uses the unmodified base manifest.
+pub fn runtime_manifest(root: &Path) -> Result<ActivationManifest, String> {
+    let fs = open_receipt_store(root)?;
+    let _lock = fs.lock_manifest()?;
+    load_manifest_locked(&fs)
 }
 
 /// Writes a validated receipt using an O_NOFOLLOW, descriptor-relative target.
@@ -638,11 +646,16 @@ fn allowed_owned_file(harness_id: &str, path: &str) -> bool {
     match harness_id {
         "codex" => matches!(
             path,
-            ".agents/skills/tree-ring-memory/SKILL.md" | ".codex/hooks.json" | "AGENTS.md"
+            ".agents/skills/tree-ring-memory/SKILL.md"
+                | ".codex/hooks.json"
+                | "AGENTS.md"
+                | ".tree-ring/activation/codex-plugin.json"
         ),
         "claude-code" => matches!(
             path,
-            ".claude/skills/tree-ring-memory/SKILL.md" | ".claude/settings.json"
+            ".claude/skills/tree-ring-memory/SKILL.md"
+                | ".claude/settings.json"
+                | ".tree-ring/activation/claude-code-plugin.json"
         ),
         "pi" => matches!(
             path,

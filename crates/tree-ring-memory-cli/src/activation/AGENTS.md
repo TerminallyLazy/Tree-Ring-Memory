@@ -12,6 +12,8 @@ Adapter detection, bridge filesystem operations, manifests, lifecycle parsing, p
 
 Use SessionStart/SubagentStart for recall and Stop/SubagentStop for bounded agent capture. Normalize equivalent local paths without following symlinks; retain descriptor-relative no-follow access and create-only publication. Lifecycle hooks may skip only a genuinely absent project-local .tree-ring root after input and project-path validation. Existing invalid roots or missing activation records remain errors; only a fresh matching receipt establishes active status. Generated hook guards do not apply to explicit preflight or capture commands.
 
+Resolve startup, stop and local writes against the same canonical checkout. A plugin binding may fill an absent record only in the runtime view. Preserve the base manifest and verify owned files and managed blocks before accepting receipts.
+
 ## Work Guidance
 
 Keep root AGENTS.md references separate from .tree-ring guidance. Never scrape transcripts, manufacture receipts, or treat an Agent Zero marker as installed plugin capability.

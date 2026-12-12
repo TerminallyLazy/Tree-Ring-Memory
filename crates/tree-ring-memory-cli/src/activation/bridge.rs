@@ -38,7 +38,7 @@ use std::{
 #[cfg(unix)]
 use uuid::Uuid;
 
-const CODEX_RETRY: &str = "tree-ring integrations activate --harness codex --accept-managed-block";
+const CODEX_RETRY: &str = "With the installed Codex plugin, run tree-ring integrations enable-plugin --harness codex to preserve existing instructions.";
 const CLAUDE_DESCRIPTION: &str = "Tree Ring Memory managed lifecycle v4";
 const CLAUDE_SUBAGENT_DESCRIPTION: &str = "Tree Ring Memory managed subagent lifecycle v4";
 const CLAUDE_STOP_DESCRIPTION: &str = "Tree Ring Memory managed capture checkpoint v4";
@@ -541,6 +541,10 @@ impl ProjectFs {
     /// reported while leaving the published material in place.
     pub(crate) fn create_receipt_file(&self, relative: &Path, bytes: &[u8]) -> Result<(), String> {
         validate_receipt_target(relative)?;
+        self.publish_new_file(relative, bytes)
+    }
+
+    fn publish_new_file(&self, relative: &Path, bytes: &[u8]) -> Result<(), String> {
         let target = self.resolve_target(relative, true)?;
         if target.read_optional()?.is_some() {
             return Err(format!(
@@ -1212,6 +1216,10 @@ impl ProjectFs {
         Err("bridge mutation requires descriptor-relative no-follow filesystem support".to_string())
     }
 
+    fn publish_new_file(&self, _: &Path, _: &[u8]) -> Result<(), String> {
+        Err("creation requires descriptor-relative filesystem support".into())
+    }
+
     pub(crate) fn create_receipt_file(
         &self,
         _relative: &Path,
@@ -1579,6 +1587,122 @@ pub fn load_init_manifest_no_follow(
 ) -> Result<Option<ActivationManifest>, String> {
     let project_fs = ProjectFs::open(project)?;
     load_persisted_manifest(&project_fs)
+}
+
+/// Keep the private store out of Git without editing the parent checkout.
+pub fn protect_store(project: &ActivationProject) -> Result<(), String> {
+    let fs = ProjectFs::open(project)?;
+    let _lock = fs.lock_manifest()?;
+    let relative = Path::new(".tree-ring/.gitignore");
+    if fs.read_optional(relative)?.is_none() {
+        fs.publish_new_file(relative, b"*\n")?;
+    }
+    Ok(())
+}
+
+/// Bind a separately installed plugin without replacing activation.json or a
+/// project instruction file. The binding cannot override any existing record.
+pub fn enable_plugin(root: &Path, harness: &str, dry_run: bool) -> Result<String, String> {
+    let project = ActivationProject::from_memory_root(root.to_owned())?;
+    let fs = ProjectFs::open(&project)?;
+    let _lock = fs.lock_manifest()?;
+    let manifest = load_persisted_manifest(&fs)?.ok_or("run tree-ring init first")?;
+    if fingerprint_path(&project.project_root) != manifest.project_root_fingerprint {
+        return Err("store belongs to a different checkout".into());
+    }
+    if manifest.harnesses.contains_key(harness) {
+        return Err(
+            "existing activation record requires review; plugin mode cannot replace it".into(),
+        );
+    }
+    let (path, bytes, _) = plugin_record(harness, &manifest)?;
+    let hook = if harness == "codex" {
+        ".codex/hooks.json"
+    } else {
+        ".claude/settings.json"
+    };
+    if let Some(contents) = fs.read_optional(Path::new(hook))? {
+        if String::from_utf8_lossy(&contents).contains("Tree Ring Memory managed lifecycle") {
+            return Err("existing managed lifecycle hook needs review".into());
+        }
+    }
+    match fs.read_optional(&path)? {
+        Some(found) if found != bytes => {
+            return Err("existing plugin binding requires review".into())
+        }
+        None if !dry_run => fs.publish_new_file(&path, &bytes)?,
+        _ => {}
+    }
+    Ok(path.display().to_string())
+}
+
+fn plugin_record(
+    id: &str,
+    manifest: &ActivationManifest,
+) -> Result<(PathBuf, Vec<u8>, HarnessActivation), String> {
+    if !matches!(id, "codex" | "claude-code") {
+        return Err("plugin mode supports codex and claude-code only".into());
+    }
+    let (capability, version) = adapter_contract(id)?;
+    let path = format!(".tree-ring/activation/{id}-plugin.json");
+    let bytes = serde_json::to_vec(&json!({
+        "harness":id, "adapter_version":version,
+        "store_id":manifest.store_id, "project_root_fingerprint":manifest.project_root_fingerprint
+    }))
+    .map_err(|e| e.to_string())?;
+    let mut record = HarnessActivation {
+        state: ActivationState::ConfiguredAwaitingProof,
+        adapter_capability: capability,
+        adapter_version: version.into(),
+        bridge_path: Some(path.clone()),
+        owned_files: vec![OwnedBridgeFile {
+            path: path.clone(),
+            sha256: sha256(&bytes),
+        }],
+        managed_blocks: vec![],
+        bridge_fingerprint: String::new(),
+    };
+    record.bridge_fingerprint = bridge_fingerprint(id, &record);
+    Ok((path.into(), bytes, record))
+}
+
+pub(crate) fn include_plugin_bindings(
+    fs: &ProjectFs,
+    manifest: &mut ActivationManifest,
+) -> Result<(), String> {
+    for id in ["codex", "claude-code"] {
+        if manifest.harnesses.contains_key(id) {
+            continue;
+        }
+        let (path, bytes, record) = plugin_record(id, manifest)?;
+        if let Some(found) = fs.read_optional(&path)? {
+            if found != bytes {
+                return Err(format!("invalid {id} plugin binding; review this checkout"));
+            }
+            manifest.harnesses.insert(id.into(), record);
+        }
+    }
+    validate_manifest(manifest)
+}
+
+pub fn bridge_files_match(root: &Path, harness: &HarnessActivation) -> bool {
+    let Ok(project) = ActivationProject::from_memory_root(root.to_owned()) else {
+        return false;
+    };
+    let Ok(fs) = ProjectFs::open(&project) else {
+        return false;
+    };
+    harness.owned_files.iter().all(|owned| matches!(
+        fs.read_optional(Path::new(&owned.path)), Ok(Some(bytes)) if sha256(&bytes)==owned.sha256
+    )) && harness.managed_blocks.iter().all(|block| {
+        let Ok(Some(bytes)) = fs.read_optional(Path::new(&block.path)) else { return false };
+        if block.path == "AGENTS.md" {
+            let Ok(text) = std::str::from_utf8(&bytes) else { return false };
+            matches!(locate_markdown_block(text,&block.block_id),Ok(Some((a,b))) if sha256(&bytes[a..b])==block.sha256)
+        } else {
+            matches!(remove_claude_handler(&bytes,&block.sha256), Ok(Some(_)))
+        }
+    })
 }
 
 /// Produces the same validated plan as apply without writing files or the
@@ -3279,7 +3403,7 @@ mod tests {
             .exists());
         assert_eq!(
             result.next_step,
-            "tree-ring integrations activate --harness codex --accept-managed-block"
+            "With the installed Codex plugin, run tree-ring integrations enable-plugin --harness codex to preserve existing instructions."
         );
         assert!(manifest.harnesses.is_empty());
     }

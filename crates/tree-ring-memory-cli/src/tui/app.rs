@@ -6,7 +6,10 @@ use tree_ring_memory_sqlite::{MemoryRetriever, RecallResult, SQLiteMemoryStore, 
 
 use crate::actions::adapters::{apply_dox_preview, sync_dox, DoxSyncActionRequest};
 use crate::actions::export_import::{export_jsonl, ExportActionRequest};
-use crate::actions::integrations::{scan as scan_integrations_action, IntegrationScanRequest};
+use crate::actions::integrations::{
+    scan as scan_integrations_action, status_for_scan, IntegrationScanRequest,
+    IntegrationStatusRequest,
+};
 use crate::actions::remember::{remember, RememberRequest};
 use crate::evidence::{certification_dir_for_project, load_snapshot, EvidenceSnapshot};
 use tree_ring_memory_cli::activation::adapters::IntegrationScanReport;
@@ -393,8 +396,10 @@ impl App {
             self.status = "remember requires a summary".to_string();
             return Ok(());
         }
+        let project = tree_ring_memory_cli::activation::local_project_label(&self.root)?;
         let (scope, agent_profile) = match &self.agent_profile {
             Some(agent_profile) => ("agent".to_string(), Some(agent_profile.clone())),
+            None if project.is_some() => ("project".to_string(), None),
             None => ("global".to_string(), None),
         };
         let report = remember(
@@ -404,7 +409,7 @@ impl App {
                 event_type: "lesson".to_string(),
                 ring: "cambium".to_string(),
                 scope,
-                project: None,
+                project,
                 agent_profile,
                 workflow_id: None,
                 session_id: None,
@@ -471,7 +476,7 @@ impl App {
             }
             ActionKind::Supersede { old_id, new_id } => {
                 self.store
-                    .supersede(&old_id, &new_id)
+                    .supersede_current(&old_id, &new_id)
                     .map_err(|err| err.to_string())?;
                 self.status = format!("superseded {old_id} with {new_id}");
             }
@@ -557,13 +562,31 @@ impl App {
 
     fn show_integrations(&mut self) {
         let root = project_root_for_memory_root(&self.root, &self.launch_root);
-        let report = scan_integrations_action(IntegrationScanRequest { source_root: root });
-        self.status = format!(
-            "integration scan: {} detected under {}",
-            report.report.detected_count,
-            report.report.root.display()
-        );
-        self.integration_report = Some(report.report);
+        let mut scan = scan_integrations_action(IntegrationScanRequest {
+            source_root: root.clone(),
+        })
+        .report;
+        let request = IntegrationStatusRequest {
+            source_root: root,
+            memory_root: self.root.clone(),
+            verbose: false,
+        };
+        self.status = match status_for_scan(request, &scan) {
+            Ok(status) => {
+                for (row, verified) in scan.integrations.iter_mut().zip(status.integrations) {
+                    debug_assert_eq!(row.id, verified.id);
+                    row.state = verified.state;
+                    row.next_step = verified.next_step;
+                }
+                format!(
+                    "integration scan: {} detected under {}",
+                    scan.detected_count,
+                    scan.root.display()
+                )
+            }
+            Err(err) => format!("integration scan: activation unavailable ({err})"),
+        };
+        self.integration_report = Some(scan);
         self.mode = AppMode::Integrations;
     }
 

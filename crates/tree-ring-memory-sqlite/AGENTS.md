@@ -14,6 +14,8 @@ Preserve transaction durability, idempotent operations, coordinated-write author
 
 DOX batch writes check existing project, source and root provenance within the write transaction. A conflict rejects the whole batch. Adoption of matching legacy records without root provenance requires the caller to verify the source project's own local store.
 
+Keep group indexes out of working recall. Coalesce repeated results within a partition without deleting provenance. Validate both current records and their visibility in the authorized correction transaction.
+
 ## Work Guidance
 
 Exercise concurrent writes and old-session recall where relevant. Do not weaken privacy or scope checks to fill a result budget.

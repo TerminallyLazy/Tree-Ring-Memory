@@ -321,6 +321,27 @@ fn query_cases() -> Vec<QueryCase> {
             forbidden_ids: &[],
         },
         QueryCase {
+            query_id: "region-inflection",
+            query: "How to change regions?",
+            expected_top_id: Some("rq_import_region"),
+            max_expected_rank: Some(1),
+            forbidden_ids: &["rq_theme_change", "rq_expired_import"],
+        },
+        QueryCase {
+            query_id: "unrelated-change",
+            query: "change tropical latitude",
+            expected_top_id: None,
+            max_expected_rank: None,
+            forbidden_ids: &["rq_theme_change", "rq_import_region"],
+        },
+        QueryCase {
+            query_id: "expired-filter",
+            query: "Moonstone",
+            expected_top_id: None,
+            max_expected_rank: None,
+            forbidden_ids: &["rq_expired_import"],
+        },
+        QueryCase {
             query_id: "sensitive-filter",
             query: "health private payload",
             expected_top_id: None,
@@ -331,7 +352,36 @@ fn query_cases() -> Vec<QueryCase> {
 }
 
 fn fixture_memories() -> Result<Vec<MemoryEvent>, String> {
+    let mut expired = fixture_memory(
+        "rq_expired_import",
+        "cambium",
+        "decision",
+        "Use the retired Moonstone importer.",
+        "Old procedure for region changes.",
+        "fixture://recall-quality/expired-import",
+        "normal",
+    )?;
+    expired.expires_at = Some("2000-01-01T00:00:00Z".into());
     Ok(vec![
+        expired,
+        fixture_memory(
+            "rq_import_region",
+            "cambium",
+            "decision",
+            "Use the staged importer for region changes.",
+            "Validate all rows before saving.",
+            "fixture://recall-quality/region-import",
+            "normal",
+        )?,
+        fixture_memory(
+            "rq_theme_change",
+            "scar",
+            "warning",
+            "Avoid stale caches after a theme change.",
+            "Refresh the palette.",
+            "fixture://recall-quality/theme-change",
+            "normal",
+        )?,
         fixture_memory(
             "rq_scar_stale_cache",
             "scar",
@@ -454,7 +504,7 @@ mod tests {
         assert_eq!(report.query_set_id, "default-fixture-v1");
         assert_eq!(report.status, EvidenceStatus::Pass);
         assert_eq!(report.summary.fail_count, 0);
-        assert!(report.summary.pass_count >= 3);
+        assert_eq!(report.summary.pass_count, 7);
         assert!(evidence_dir
             .join("recall-quality/default-fixture-v1.json")
             .exists());
