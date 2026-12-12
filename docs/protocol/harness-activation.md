@@ -312,6 +312,10 @@ a project file or a user-authored command input.
 
 `plugin_version` must exactly agree with the installed descriptor's sibling
 `plugin.yaml`; the example's `3.1.0` is the first compatible plugin release.
+Core `0.15.14` accepts plugin `3.4.3` with minimum `0.15.14` and retains
+the `3.4.2` contract with minimum `0.15.12`. Both use the `0.15` series.
+Changing the declared minimum independently of the plugin version invalidates
+the pair, even when the installed CLI is newer.
 The plugin enforces the descriptor's fixed safe external location; core
 verifies every listed field and that sibling manifest identity before accepting
 it. The descriptor never appears in a project manifest, Agent Zero tool input,
