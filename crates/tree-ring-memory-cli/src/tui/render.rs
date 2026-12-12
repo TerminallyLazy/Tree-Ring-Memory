@@ -732,6 +732,8 @@ pub(super) fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
         AppMode::Evidence => "q quit | / command | Esc back".into(),
         AppMode::Exploded => "Tab select ring | Esc back".into(),
         _ if !app.search_query.is_empty() => "j/k select | Enter view | s edit | Esc clear | ? help".into(),
+        _ if area.width < 78 => format!("q quit  / cmd  s find  Enter view  ? help  i:{}  u:{}",
+            if app.include_sensitive { "all" } else { "safe" }, if app.include_superseded { "history" } else { "live" }),
         _ if area.width < 104 => format!(
             "q quit | / cmd | s find | Enter view | ? help | i:{} | u history:{}",
             if app.include_sensitive { "all" } else { "safe" },
@@ -880,14 +882,28 @@ pub(super) fn wrap_preview_text(text: &str, width: u16) -> Vec<Line<'static>> {
     for line in text.lines() {
         let mut row = String::new();
         let mut columns = 0;
-        for character in line.chars() {
-            let character_width = Span::raw(character.to_string()).width();
-            if columns + character_width > width && !row.is_empty() {
+        for word in line.split_inclusive(' ') {
+            let word_width = Span::raw(word).width();
+            if columns + word_width > width && !row.is_empty() {
                 output.push(Line::from(std::mem::take(&mut row)));
                 columns = 0;
             }
-            row.push(character);
-            columns += character_width;
+            if word_width <= width {
+                row.push_str(word);
+                columns += word_width;
+                continue;
+            }
+            // Preserve every character in paths and identifiers longer than
+            // one row. Split only these tokens across display columns.
+            for character in word.chars() {
+                let character_width = Span::raw(character.to_string()).width();
+                if columns + character_width > width && !row.is_empty() {
+                    output.push(Line::from(std::mem::take(&mut row)));
+                    columns = 0;
+                }
+                row.push(character);
+                columns += character_width;
+            }
         }
         output.push(Line::from(row));
     }

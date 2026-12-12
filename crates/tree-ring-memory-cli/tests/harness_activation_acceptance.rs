@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fs,
-    io::Write,
+    io::{Seek, Write},
     os::unix::fs::{symlink, MetadataExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -52,14 +52,12 @@ fn hook_output(mut command: Command, input: &Value) -> Output {
             command.env_remove(key);
         }
     }
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    serde_json::to_writer(child.stdin.take().unwrap(), input).unwrap();
-    child.wait_with_output().unwrap()
+    // An inherited hook can correctly exit before reading stdin. Prepare
+    // the complete event first so an early exit cannot race the test writer.
+    let mut event = tempfile::tempfile().unwrap();
+    serde_json::to_writer(&mut event, input).unwrap();
+    event.rewind().unwrap();
+    command.stdin(event).output().unwrap()
 }
 
 #[test]
