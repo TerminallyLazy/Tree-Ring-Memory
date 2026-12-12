@@ -17,7 +17,7 @@ struct Project {
 }
 
 impl Project {
-    fn new() -> Self {
+    fn new(version: &str, minimum: &str) -> Self {
         let temp = tempdir().unwrap();
         let root = temp.path().join("Agent Zero Project");
         let plugin = temp.path().join("installed-plugin");
@@ -28,7 +28,7 @@ impl Project {
             root,
             descriptor: plugin.join("activation-capability.json"),
         };
-        project.plugin("3.4.2", "3.4.2", "0.15.12", true);
+        project.plugin(version, version, minimum, true);
         project
     }
 
@@ -103,8 +103,8 @@ impl Project {
             .unwrap()
             .write_all(
                 &serde_json::to_vec(&json!({
-                    "agent_profile": "agent-zero-342-worker",
-                    "workflow_id": "agent-zero-342-flow",
+                    "agent_profile": "agent-zero-worker",
+                    "workflow_id": "agent-zero-flow",
                     "session_id": session
                 }))
                 .unwrap(),
@@ -159,7 +159,15 @@ fn agent_zero_state(report: &Value) -> &str {
 
 #[test]
 fn agent_zero_342_with_01512_contract_activates_only_after_real_preflight() {
-    let project = Project::new();
+    verify_activation(Project::new("3.4.2", "0.15.12"));
+}
+
+#[test]
+fn agent_zero_343_with_01514_contract_activates_only_after_real_preflight() {
+    verify_activation(Project::new("3.4.3", "0.15.14"));
+}
+
+fn verify_activation(project: Project) {
     assert_eq!(
         agent_zero_state(&project.run(&["init"])),
         "configured-awaiting-proof"
@@ -183,11 +191,8 @@ fn agent_zero_342_with_01512_contract_activates_only_after_real_preflight() {
     let receipts = project.receipts();
     assert_eq!(receipts.len(), 1);
     let persisted: Value = serde_json::from_slice(receipts.values().next().unwrap()).unwrap();
-    assert_eq!(
-        persisted["session"]["agent_profile"],
-        "agent-zero-342-worker"
-    );
-    assert_eq!(persisted["session"]["workflow_id"], "agent-zero-342-flow");
+    assert_eq!(persisted["session"]["agent_profile"], "agent-zero-worker");
+    assert_eq!(persisted["session"]["workflow_id"], "agent-zero-flow");
     assert_eq!(persisted["session"]["session_id"], "valid-session");
     assert_eq!(persisted["receipt_id"], preflight["receipt"]["receipt_id"]);
     assert_eq!(persisted["store_id"], preflight["receipt"]["store_id"]);
@@ -200,8 +205,8 @@ fn agent_zero_342_with_01512_contract_activates_only_after_real_preflight() {
 }
 
 #[test]
-fn mismatched_or_disabled_342_plugin_cannot_reuse_or_create_activation_proof() {
-    let project = Project::new();
+fn mismatched_or_disabled_plugin_cannot_reuse_or_create_activation_proof() {
+    let project = Project::new("3.4.3", "0.15.14");
     project.run(&["init"]);
     successful_json(&project.preflight("previous-valid-session"));
     let receipts = project.receipts();
@@ -209,7 +214,10 @@ fn mismatched_or_disabled_342_plugin_cannot_reuse_or_create_activation_proof() {
 
     for (name, manifest_version, descriptor_version, minimum, enabled) in [
         ("sibling-version", "3.4.1", "3.4.2", "0.15.12", true),
-        ("unsupported-version", "3.4.3", "3.4.3", "0.15.12", true),
+        ("unsupported-version", "3.4.4", "3.4.4", "0.15.14", true),
+        ("stale-minimum", "3.4.3", "3.4.3", "0.15.12", true),
+        ("stale-manifest", "3.4.2", "3.4.3", "0.15.14", true),
+        ("disabled-current", "3.4.3", "3.4.3", "0.15.14", false),
         ("older-minimum", "3.4.2", "3.4.2", "0.15.11", true),
         ("different-minimum", "3.4.2", "3.4.2", "0.15.13", true),
         ("disabled", "3.4.2", "3.4.2", "0.15.12", false),
