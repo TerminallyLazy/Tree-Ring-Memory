@@ -64,6 +64,10 @@ Preserve project-local storage, identity scopes, privacy filtering, create-only
 bridge publication, and receipt-backed activation. A binary, plugin, configured
 hook, or marker alone does not prove live memory use.
 
+Use a fresh session to verify that a saved decision reaches the correct
+project and that its replacement displaces it. Record who submitted the
+capture and whether model use was observed separately from the receipt.
+
 For runtime changes run `cargo test --workspace --locked` and
 `cargo fmt --all -- --check`. Package changes use
 `python3 scripts/validate-plugin-packages.py`; installer edits use `sh -n install.sh`.

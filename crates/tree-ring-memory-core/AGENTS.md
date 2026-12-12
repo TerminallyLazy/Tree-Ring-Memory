@@ -14,6 +14,8 @@ Preserve event validation, schema-compatible serialization, source provenance an
 
 DOX keeps stable source IDs and adds a canonical source-root fingerprint in a `dox-root` link. A secret-bearing source file is skipped entirely. A moved or copied root has a different fingerprint; do not silently rebind existing provenance.
 
+Derive guidance from live, normal-sensitivity evidence in its visibility partition. Keep source links, surface conflicts and leave promotion to explicit review.
+
 ## Work Guidance
 
 Change the owning module and its existing tests; coordinate persistence or public CLI effects with sibling crates.

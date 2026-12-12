@@ -106,7 +106,27 @@ tree-ring init
 tree-ring integrations status
 ```
 
-If memory seems silent, run `tree-ring integrations status --verbose`. The last
+With CLI 0.15.14, run `tree-ring doctor` from the checkout you want to
+inspect. It leaves uninitialized checkouts alone. The report shows the store,
+managed files, recent recall, current capture count and legacy records that may
+have missed the project. It never rewrites those records.
+
+If `init` preserved an existing `AGENTS.md` and Codex has no activation
+record, the installed Codex plugin can supply the hooks. Preview and enable
+that binding in this checkout only.
+
+```bash
+tree-ring integrations enable-plugin --harness codex --dry-run
+tree-ring integrations enable-plugin --harness codex
+```
+
+Review hook trust in the host, start a new session and run `tree-ring doctor`
+again. A receipt confirms that recall ran. To verify use, save a harmless
+project decision and ask a fresh session to apply it without repeating the answer.
+A later correction can replace the old decision with
+`tree-ring supersede OLD_ID REPLACEMENT_ID` after both records are saved.
+
+On earlier versions run `tree-ring integrations status --verbose`. The last
 recall result count distinguishes a successful empty recall from a hook that
 has never run. CLI 0.15.6 repairs cross-session startup recall and generated
 hooks for project-local installs; see the
@@ -663,16 +683,11 @@ cargo run -p tree-ring-memory-cli -- --root .tree-ring remember "Try the TUI wit
 cargo run -p tree-ring-memory-cli -- --root .tree-ring tui
 ```
 
-The console keeps an animated straight-on tree-ring face visible at all times.
-The visual layer generates a backend-independent ring frame first, then rasterizes
-that frame into high-resolution terminal cells for the ambient HUD. Individual
-rings carry clockwise or counter-clockwise highlights, pulse with matching memory
-activity, and shimmer through scar marks on each tick. That keeps the always-on
-animation cheap and portable while leaving room for richer Kitty/iTerm2
-image-protocol rendering in welcome or expanded views later.
-Store-watch polling updates persisted counts from SQLite, while the optional
-event stream lights rings in real time without treating stream events as durable
-truth.
+The dashboard shows each ring's count and share of the store. The live
+ring graphic adapts to terminal size. Search, memory detail and integration
+checks use the available space for text. SQLite changes and expiry refresh
+the browser independently of animation. The optional event stream lights
+rings without writing new memories.
 
 The dashboard counts memories saved in the selected project's store. A successful
 harness recall can return zero results from an empty store; its activation receipt
@@ -714,10 +729,18 @@ environment when the TUI starts; preview remains available without it.
 
 Useful keys and commands:
 
-- `s` focuses search, `/` opens the slash command palette, `r` opens exploded
-  ring view, `q` quits.
-- `i` toggles sensitive-memory visibility, `u` toggles superseded-memory
-  visibility.
+- `?` shows keyboard help and slash commands. `/` opens the command line.
+- `s` starts a live search. Type freely, use the arrows to select a result,
+  press Enter to keep the filter or Escape to clear it. Search returns up
+  to 100 ranked results. The browser scrolls through the full visible list.
+- `j` and `k` move the selection outside text entry. Enter opens full detail
+  with project, scope, source, dates and correction links. Page Up and Page
+  Down scroll. Escape returns to the browser.
+- `d` or `/doctor` opens the integration check. Select a harness to inspect
+  its receipt and next step. Enter refreshes the scan.
+- Tab selects a ring, `r` expands ring statistics and `q` quits.
+- `i` toggles sensitive records. `u` toggles history, including superseded
+  and expired records and consolidation indexes. Sensitivity stays separate.
 - In the `/sync` preview, `j`/`k` select candidates, Left/Right or Page Up/Down
   scroll the preview, `y` saves, and `n` or Escape cancels.
 - Slash commands include `/rings`, `/search <query>`, `/remember <summary>`,
@@ -726,9 +749,9 @@ Useful keys and commands:
   `/watch`.
 
 `--agent-profile` (or `TREE_RING_AGENT_PROFILE`) makes TUI `/remember` create
-agent-scoped memory for that profile. Without a profile, `/remember` keeps its
-Open-mode global default and is therefore rejected for an unprivileged
-Coordinated-mode worker. TUI lifecycle operations such as promote, scar, seed,
+agent-scoped memory for that profile. Without a profile, `/remember` uses
+project scope in a verified checkout and global scope otherwise. An unprivileged
+Coordinated-mode worker cannot perform either unprofiled write. TUI lifecycle operations such as promote, scar, seed,
 supersede, forget/redact, and persisted consolidation require
 `TREE_RING_COORDINATOR_TOKEN` in Coordinated mode.
 

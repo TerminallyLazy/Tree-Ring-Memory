@@ -389,7 +389,7 @@ fn ordered_pair_key(left: &str, right: &str) -> (String, String) {
     }
 }
 
-fn directive(summary: &str) -> Option<(&'static str, String)> {
+pub(crate) fn directive(summary: &str) -> Option<(&'static str, String)> {
     let normalized = normalize(summary);
     if let Some(rest) = normalized.strip_prefix("use ") {
         return Some(("use", rest.to_string()));

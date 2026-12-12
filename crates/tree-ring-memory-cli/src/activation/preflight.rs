@@ -795,7 +795,7 @@ fn configured_identity_root(project: &ActivationProject) -> Result<&Path, Activa
     }
 }
 
-fn project_scope_name(project: &ActivationProject) -> Result<String, ActivationError> {
+pub(crate) fn project_scope_name(project: &ActivationProject) -> Result<String, ActivationError> {
     canonical_or_original(configured_identity_root(project)?)
         .file_name()
         .and_then(OsStr::to_str)

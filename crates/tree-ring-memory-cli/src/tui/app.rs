@@ -6,7 +6,10 @@ use tree_ring_memory_sqlite::{MemoryRetriever, RecallResult, SQLiteMemoryStore, 
 
 use crate::actions::adapters::{apply_dox_preview, sync_dox, DoxSyncActionRequest};
 use crate::actions::export_import::{export_jsonl, ExportActionRequest};
-use crate::actions::integrations::{scan as scan_integrations_action, IntegrationScanRequest};
+use crate::actions::integrations::{
+    scan as scan_integrations_action, status_for_scan, IntegrationScanRequest,
+    IntegrationStatusActionReport, IntegrationStatusRequest,
+};
 use crate::actions::remember::{remember, RememberRequest};
 use crate::evidence::{certification_dir_for_project, load_snapshot, EvidenceSnapshot};
 use tree_ring_memory_cli::activation::adapters::IntegrationScanReport;
@@ -27,6 +30,8 @@ pub enum AppMode {
     Watch,
     Integrations,
     Evidence,
+    Detail,
+    Help,
 }
 
 pub struct App {
@@ -49,6 +54,10 @@ pub struct App {
     pub status: String,
     pub live_events: Vec<LiveEvent>,
     pub integration_report: Option<IntegrationScanReport>,
+    pub integration_status: Option<IntegrationStatusActionReport>,
+    pub project_health: Result<Option<tree_ring_memory_sqlite::StoreHealth>, String>,
+    pub selected_integration: usize,
+    pub detail_offset: std::cell::Cell<u16>,
     pub evidence_snapshot: Option<EvidenceSnapshot>,
     event_stream: Option<EventStreamReader>,
     pub tick: u64,
@@ -115,6 +124,10 @@ impl App {
             status: format!("Store {}", db_path.display()),
             live_events: Vec::new(),
             integration_report: None,
+            integration_status: None,
+            project_health: Ok(None),
+            selected_integration: 0,
+            detail_offset: std::cell::Cell::new(0),
             evidence_snapshot: None,
             event_stream: event_stream_path.map(EventStreamReader::new),
             tick: 0,
@@ -127,22 +140,37 @@ impl App {
     pub fn tick(&mut self) -> Result<(), String> {
         self.tick = self.tick.wrapping_add(1);
         self.dashboard.decay_pulses();
-        self.refresh_store()?;
+        if self.watcher.needs_refresh(&self.store)? {
+            self.refresh_store()?;
+        }
         self.read_stream_events()?;
         Ok(())
     }
 
     pub fn refresh_store(&mut self) -> Result<(), String> {
-        let snapshot = self.watcher.refresh(&self.store)?;
+        let selected = self.selected_memory().map(|m| m.id.clone());
+        let snapshot =
+            self.watcher
+                .refresh(&self.store, self.include_superseded, self.include_sensitive)?;
         self.dashboard = snapshot.dashboard;
-        self.memories = snapshot
-            .memories
-            .into_iter()
-            .filter(|memory| self.include_superseded || memory.superseded_by.is_none())
-            .filter(|memory| self.include_sensitive || memory.sensitivity == "normal")
-            .collect();
+        self.memories = snapshot.memories;
         if !self.search_query.trim().is_empty() {
             self.run_search()?;
+        }
+        if let Some(id) = selected {
+            let index = if self.search_query.trim().is_empty() {
+                self.memories.iter().position(|m| m.id == id)
+            } else {
+                self.results.iter().position(|r| r.memory.id == id)
+            };
+            if let Some(index) = index {
+                self.selected_result = index;
+            } else {
+                self.detail_offset.set(0);
+                if self.mode == AppMode::Detail {
+                    self.mode = AppMode::Default;
+                }
+            }
         }
         self.clamp_selection();
         Ok(())
@@ -167,6 +195,14 @@ impl App {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<(), String> {
+        if key.kind == ratatui::crossterm::event::KeyEventKind::Release {
+            return Ok(());
+        }
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.should_quit = true;
+            return Ok(());
+        }
+
         if self.pending_action.is_some() {
             return self.handle_pending_key(key);
         }
@@ -278,16 +314,18 @@ impl App {
 
     fn handle_search_key(&mut self, key: KeyEvent) -> Result<(), String> {
         match key.code {
-            KeyCode::Esc => self.mode = AppMode::Default,
-            KeyCode::Enter => self.run_search()?,
-            KeyCode::Down | KeyCode::Char('j') => self.move_result(1),
-            KeyCode::Up | KeyCode::Char('k') => self.move_result(-1),
+            KeyCode::Esc => self.clear_search(),
+            KeyCode::Enter => self.mode = AppMode::Default,
+            KeyCode::Down => self.move_result(1),
+            KeyCode::Up => self.move_result(-1),
             KeyCode::Backspace => {
                 self.search_query.pop();
+                self.selected_result = 0;
                 self.run_search()?;
             }
             KeyCode::Char(character) => {
                 self.search_query.push(character);
+                self.selected_result = 0;
                 self.run_search()?;
             }
             _ => {}
@@ -295,11 +333,22 @@ impl App {
         Ok(())
     }
 
+    fn clear_search(&mut self) {
+        self.mode = AppMode::Default;
+        self.search_query.clear();
+        self.results.clear();
+        self.selected_result = 0;
+        self.detail_offset.set(0);
+    }
+
+    fn is_reading(&self) -> bool {
+        matches!(
+            self.mode,
+            AppMode::Integrations | AppMode::Detail | AppMode::Help
+        )
+    }
+
     fn handle_navigation_key(&mut self, key: KeyEvent) -> Result<(), String> {
-        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-            self.should_quit = true;
-            return Ok(());
-        }
         match key.code {
             KeyCode::Char('q') => self.should_quit = true,
             KeyCode::Char('/') => {
@@ -307,18 +356,44 @@ impl App {
                 self.command_buffer.clear();
             }
             KeyCode::Char('s') => self.mode = AppMode::Search,
+            KeyCode::Char('d') => self.show_integrations(),
+            KeyCode::Char('?') => {
+                self.mode = AppMode::Help;
+                self.detail_offset.set(0);
+            }
+            KeyCode::PageDown if self.is_reading() => self
+                .detail_offset
+                .set(self.detail_offset.get().saturating_add(5)),
+            KeyCode::PageUp if self.is_reading() => self
+                .detail_offset
+                .set(self.detail_offset.get().saturating_sub(5)),
+            KeyCode::Enter if self.mode == AppMode::Integrations => self.show_integrations(),
+            KeyCode::Enter if self.is_reading() => self.mode = AppMode::Default,
+            KeyCode::Enter if self.selected_memory().is_some() => {
+                self.mode = AppMode::Detail;
+                self.detail_offset.set(0);
+            }
             KeyCode::Char('r') => self.mode = AppMode::Exploded,
             KeyCode::Char('i') => {
                 self.include_sensitive = !self.include_sensitive;
                 self.status = format!("include sensitive: {}", self.include_sensitive);
-                self.run_search()?;
+                self.refresh_store()?;
             }
             KeyCode::Char('u') => {
                 self.include_superseded = !self.include_superseded;
                 self.status = format!("include superseded: {}", self.include_superseded);
                 self.refresh_store()?;
             }
+            KeyCode::Esc if self.mode == AppMode::Default && !self.search_query.is_empty() => {
+                self.clear_search()
+            }
             KeyCode::Esc => self.mode = AppMode::Default,
+            KeyCode::Tab | KeyCode::Right if self.mode == AppMode::Integrations => {
+                self.move_result(1)
+            }
+            KeyCode::BackTab | KeyCode::Left if self.mode == AppMode::Integrations => {
+                self.move_result(-1)
+            }
             KeyCode::Tab | KeyCode::Right => self.move_ring(1),
             KeyCode::BackTab | KeyCode::Left => self.move_ring(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_result(1),
@@ -330,10 +405,15 @@ impl App {
 
     pub fn execute_slash_command(&mut self, input: &str) -> Result<(), String> {
         match parse_slash_command(input) {
+            SlashCommand::Help => {
+                self.detail_offset.set(0);
+                self.mode = AppMode::Help;
+            }
             SlashCommand::Rings => self.mode = AppMode::Exploded,
             SlashCommand::Search(query) => {
                 self.mode = AppMode::Search;
                 if !query.is_empty() {
+                    self.selected_result = 0;
                     self.search_query = query;
                     self.run_search()?;
                 }
@@ -393,8 +473,10 @@ impl App {
             self.status = "remember requires a summary".to_string();
             return Ok(());
         }
+        let project = tree_ring_memory_cli::activation::local_project_label(&self.root)?;
         let (scope, agent_profile) = match &self.agent_profile {
             Some(agent_profile) => ("agent".to_string(), Some(agent_profile.clone())),
+            None if project.is_some() => ("project".to_string(), None),
             None => ("global".to_string(), None),
         };
         let report = remember(
@@ -404,7 +486,7 @@ impl App {
                 event_type: "lesson".to_string(),
                 ring: "cambium".to_string(),
                 scope,
-                project: None,
+                project,
                 agent_profile,
                 workflow_id: None,
                 session_id: None,
@@ -471,7 +553,7 @@ impl App {
             }
             ActionKind::Supersede { old_id, new_id } => {
                 self.store
-                    .supersede(&old_id, &new_id)
+                    .supersede_current(&old_id, &new_id)
                     .map_err(|err| err.to_string())?;
                 self.status = format!("superseded {old_id} with {new_id}");
             }
@@ -557,13 +639,31 @@ impl App {
 
     fn show_integrations(&mut self) {
         let root = project_root_for_memory_root(&self.root, &self.launch_root);
-        let report = scan_integrations_action(IntegrationScanRequest { source_root: root });
-        self.status = format!(
-            "integration scan: {} detected under {}",
-            report.report.detected_count,
-            report.report.root.display()
-        );
-        self.integration_report = Some(report.report);
+        let scan = scan_integrations_action(IntegrationScanRequest {
+            source_root: root.clone(),
+        })
+        .report;
+        let request = IntegrationStatusRequest {
+            source_root: root,
+            memory_root: self.root.clone(),
+            verbose: true,
+        };
+        self.project_health = crate::actions::integrations::project_health(&self.root, &self.store);
+        self.integration_status = match status_for_scan(request, &scan) {
+            Ok(status) => {
+                self.status = format!("integration scan: {} detected", scan.detected_count);
+                Some(status)
+            }
+            Err(err) => {
+                self.status = format!("integration scan: activation unavailable ({err})");
+                None
+            }
+        };
+        self.selected_integration = self
+            .selected_integration
+            .min(scan.integrations.len().saturating_sub(1));
+        self.detail_offset.set(0);
+        self.integration_report = Some(scan);
         self.mode = AppMode::Integrations;
     }
 
@@ -641,7 +741,7 @@ impl App {
                 None,
                 self.include_sensitive,
                 self.include_superseded,
-                12,
+                100,
                 true,
             )
             .map_err(|err| err.to_string())?;
@@ -663,6 +763,19 @@ impl App {
     }
 
     fn move_result(&mut self, delta: isize) {
+        if self.mode == AppMode::Help || self.mode == AppMode::Evidence {
+            return;
+        }
+        self.detail_offset.set(0);
+        if self.mode == AppMode::Integrations {
+            if let Some(scan) = &self.integration_report {
+                if !scan.integrations.is_empty() {
+                    self.selected_integration =
+                        wrap_index(self.selected_integration, scan.integrations.len(), delta);
+                }
+            }
+            return;
+        }
         let len = self.visible_memory_count();
         if len == 0 {
             self.selected_result = 0;
@@ -690,7 +803,7 @@ impl App {
         }
     }
 
-    fn visible_memory_count(&self) -> usize {
+    pub fn visible_memory_count(&self) -> usize {
         if self.search_query.trim().is_empty() {
             self.memories.len()
         } else {

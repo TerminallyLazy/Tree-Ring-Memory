@@ -45,3 +45,54 @@ pub(crate) fn push_in_filter(
     sql.push(')');
     parameters.extend(values.iter().cloned().map(Value::Text));
 }
+
+/// Only live source records are actionable. Consolidations are indexes over
+/// those records and cannot outlive a corrected, expired or forgotten fact.
+pub(crate) const CURRENT: &str = "
+    AND (memories.expires_at IS NULL OR julianday(memories.expires_at) > julianday('now'))
+    AND NOT EXISTS (SELECT 1 FROM redaction_tombstones WHERE memory_id = memories.id)
+    AND NOT (memories.event_type = 'summary' AND json_extract(memories.source_json, '$.type') = 'consolidation') ";
+
+/// Coalesce repeated statements inside one visibility partition, retaining
+/// original rows and provenance for audit, retry, correction and export.
+pub(crate) fn select(results: &mut Vec<crate::RecallResult>, limit: usize, startup: bool) {
+    results.sort_by(|a, b| {
+        b.score
+            .total_cmp(&a.score)
+            .then_with(|| b.memory.created_at.cmp(&a.memory.created_at))
+            .then_with(|| a.memory.id.cmp(&b.memory.id))
+    });
+    let mut seen = std::collections::HashSet::new();
+    results.retain(|result| {
+        let m = &result.memory;
+        seen.insert((
+            m.project.clone(),
+            m.scope.clone(),
+            m.scope_owner().map(str::to_string),
+            m.sensitivity.clone(),
+            m.ring.clone(),
+            m.event_type.clone(),
+            m.summary.trim().to_string(),
+            m.details.clone(),
+        ))
+    });
+    // An entire page of scars should not starve the latest active decision.
+    if startup && limit >= 2 && results.len() > limit {
+        if !results[..limit].iter().any(is_decision) {
+            if let Some(i) = (limit..results.len())
+                .filter(|&i| is_decision(&results[i]))
+                .max_by_key(|&i| &results[i].memory.created_at)
+            {
+                results.swap(limit - 1, i);
+            }
+        }
+    }
+    results.truncate(limit);
+}
+
+pub(crate) fn is_decision(r: &crate::RecallResult) -> bool {
+    matches!(
+        r.memory.event_type.as_str(),
+        "decision" | "correction" | "preference"
+    )
+}

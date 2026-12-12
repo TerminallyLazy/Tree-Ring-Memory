@@ -68,7 +68,10 @@ impl DashboardStats {
         }
     }
 
-    pub fn from_memories(memories: &[MemoryEvent], previous: Option<&DashboardStats>) -> Self {
+    pub fn from_memories<'a>(
+        memories: impl IntoIterator<Item = &'a MemoryEvent>,
+        previous: Option<&DashboardStats>,
+    ) -> Self {
         let mut dashboard = Self::empty();
         dashboard.last_refresh = Some(tree_ring_memory_core::now_iso());
 

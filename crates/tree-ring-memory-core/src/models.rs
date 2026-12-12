@@ -146,6 +146,16 @@ pub struct MemoryEvent {
 }
 
 impl MemoryEvent {
+    /// Producer identity is provenance except for the declared private scope.
+    pub fn scope_owner(&self) -> Option<&str> {
+        match self.scope.as_str() {
+            "agent" => self.agent_profile.as_deref(),
+            "workflow" => self.workflow_id.as_deref(),
+            "session" => self.session_id.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn new(summary: impl Into<String>, event_type: impl Into<String>) -> TreeRingResult<Self> {
         let now = now_iso();
         let event = Self {

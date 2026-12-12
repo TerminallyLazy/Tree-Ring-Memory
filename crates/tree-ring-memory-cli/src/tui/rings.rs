@@ -413,7 +413,7 @@ pub fn exploded_ring_lines(dashboard: &DashboardStats, selected_ring: usize) -> 
 
 fn ring_bar(count: usize, total: usize) -> String {
     let width = 16usize;
-    if total == 0 {
+    if count == 0 || total == 0 {
         return ".".repeat(width);
     }
     let filled = ((count as f64 / total as f64) * width as f64).round() as usize;

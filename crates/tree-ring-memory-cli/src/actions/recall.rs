@@ -43,6 +43,42 @@ pub fn recall(store: &SQLiteMemoryStore, request: RecallRequest) -> ActionResult
     Ok(RecallReport { results })
 }
 
+/// A task query uses the same union of scopes as startup. Explicit correlation
+/// filters on ordinary recall keep their exact, conjunctive semantics.
+pub fn task_recall(
+    store: &SQLiteMemoryStore,
+    query: &str,
+    project: &str,
+    agent: &str,
+    workflow: &str,
+    session: &str,
+    limit: usize,
+) -> ActionResult<RecallReport> {
+    if [query, project, agent, workflow, session]
+        .iter()
+        .any(|s| s.trim().is_empty())
+    {
+        return Err("task recall requires a focused query and a complete identity".into());
+    }
+    let alias = tree_ring_memory_cli::activation::project_alias(project);
+    let scope = tree_ring_memory_sqlite::SessionRecallScope {
+        project,
+        project_alias: Some(&alias),
+        agent_profile: agent,
+        workflow_id: workflow,
+        session_id: session,
+    };
+    let results = MemoryRetriever::new(store)
+        .recall_for_session_timeout(
+            Some(query),
+            &scope,
+            limit.min(1000),
+            std::time::Duration::from_secs(10),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(RecallReport { results })
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;

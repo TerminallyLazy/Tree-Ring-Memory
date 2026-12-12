@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{OsStr, OsString},
     fs,
-    io::Write,
+    io::{Seek, Write},
     os::unix::fs::{symlink, MetadataExt},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
@@ -52,14 +52,12 @@ fn hook_output(mut command: Command, input: &Value) -> Output {
             command.env_remove(key);
         }
     }
-    let mut child = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    serde_json::to_writer(child.stdin.take().unwrap(), input).unwrap();
-    child.wait_with_output().unwrap()
+    // An inherited hook can correctly exit before reading stdin. Prepare
+    // the complete event first so an early exit cannot race the test writer.
+    let mut event = tempfile::tempfile().unwrap();
+    serde_json::to_writer(&mut event, input).unwrap();
+    event.rewind().unwrap();
+    command.stdin(event).output().unwrap()
 }
 
 #[test]
@@ -348,13 +346,11 @@ fn generated_hooks_capture_and_recall_across_sessions_with_only_a_local_runtime(
             .lines()
             .nth(1)
             .unwrap()
-            .replace("<concise summary>", &summary)
+            .replace("$SUMMARY", &summary)
             .replace(
-                "<preference|decision|lesson|warning|correction|seed>",
-                "lesson",
-            )
-            .replace("<cambium|scar|seed>", "scar")
-            .replace("<1|2|3>", "1");
+                "--event-type decision --ring cambium",
+                "--event-type lesson --ring scar",
+            );
         run(&capture, json!({}));
         // Retrying the supplied operation must not create a duplicate memory.
         run(&capture, json!({}));
@@ -408,6 +404,18 @@ fn generated_hooks_capture_and_recall_across_sessions_with_only_a_local_runtime(
             }),
         );
         assert!(!String::from_utf8_lossy(&worker.stdout).contains(&summary));
+        fs::remove_file(project.join(file)).unwrap();
+        let doctor = Command::new(env!("CARGO_BIN_EXE_tree-ring"))
+            .current_dir(&project)
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", temp.path().join("fixture-home"))
+            .args(["--json", "doctor"])
+            .output()
+            .unwrap();
+        let report = output_json("doctor after missing hook", &doctor);
+        let entry = record_by_id(&report["integrations"], harness);
+        assert_eq!(entry["state"], "needs-user-review");
+        assert!(entry["last_recall_result_count"].is_null());
     }
     let store = tree_ring_memory_sqlite::SQLiteMemoryStore::open_read_only(
         project.join(".tree-ring/memory.sqlite"),
@@ -702,6 +710,136 @@ fn status_keeps_an_unconfigured_codex_bridge_in_review_after_init() {
         );
         assert!(!project.join(".codex/hooks.json").exists());
     }
+}
+
+#[test]
+fn installed_plugin_uses_emitted_identity_after_an_instruction_conflict() {
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("Existing Project");
+    fs::create_dir(&project).unwrap();
+    let plugin = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../plugins/tree-ring-memory/hooks/codex-hook.sh");
+    let run = |bin: &Path, args: &[&str], payload: Value| {
+        let mut cmd = Command::new(bin);
+        cmd.current_dir(&project)
+            .args(args)
+            .env("HOME", temp.path())
+            .env("PATH", "/usr/bin:/bin");
+        let output = hook_output(cmd, &payload);
+        assert_success("plugin lifecycle", &output);
+        output
+    };
+    let cli = |args: &[&str]| {
+        output_json(
+            "cli",
+            &run(Path::new(env!("CARGO_BIN_EXE_tree-ring")), args, json!({})),
+        )
+    };
+    assert_eq!(cli(&["--json", "doctor"])["state"], "uninitialized");
+    assert!(!project.join(".tree-ring").exists());
+    fs::write(project.join("AGENTS.md"), "# Keep this contract").unwrap();
+    cli(&["--json", "init"]);
+    let old = fs::read(project.join(".tree-ring/activation.json")).unwrap();
+    for dry_run in [true, false] {
+        let mut args = vec![
+            "--json",
+            "integrations",
+            "enable-plugin",
+            "--harness",
+            "codex",
+        ];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        let response = cli(&args);
+        assert_eq!(
+            project.join(response["binding"].as_str().unwrap()).exists(),
+            !dry_run
+        );
+    }
+    assert_eq!(
+        fs::read(project.join(".tree-ring/activation.json")).unwrap(),
+        old
+    );
+    assert_eq!(
+        fs::read_to_string(project.join("AGENTS.md")).unwrap(),
+        "# Keep this contract"
+    );
+    fs::create_dir_all(project.join(".tree-ring/bin")).unwrap();
+    symlink(
+        env!("CARGO_BIN_EXE_tree-ring"),
+        project.join(".tree-ring/bin/tree-ring"),
+    )
+    .unwrap();
+    let hook = |event: &str, session: &str| {
+        output_json(
+            "plugin",
+            &run(
+                Path::new("/bin/sh"),
+                &[plugin.to_str().unwrap()],
+                json!({"cwd":project,"session_id":session,
+            "hook_event_name":event,"stop_hook_active":false}),
+            ),
+        )
+    };
+    let before = hook("SessionStart", "before");
+    assert!(!before.to_string().contains("staged importer"));
+    let checkpoint = hook("Stop", "before");
+    let capture = checkpoint["reason"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .replace("$SUMMARY", "Use the staged importer for region changes.");
+    assert!(!capture.contains(['<', '>']));
+    let saved = run(Path::new("/bin/sh"), &["-c", &capture], json!({}));
+    let id = String::from_utf8(saved.stdout).unwrap();
+    assert!(id.trim().starts_with("mem_"));
+    for args in [
+        vec![
+            "--json",
+            "remember",
+            "Atlas uses UTC.",
+            "--event-type",
+            "decision",
+            "--scope",
+            "project",
+        ],
+        vec![
+            "--json",
+            "remember",
+            "Alder uses parity.",
+            "--event-type",
+            "lesson",
+        ],
+    ] {
+        assert_eq!(cli(&args)["scope"], "project");
+    }
+    let brief = hook("SessionStart", "after");
+    let context = brief["hookSpecificOutput"]["additionalContext"]
+        .as_str()
+        .unwrap();
+    for term in [
+        id.trim(),
+        "staged importer",
+        "Atlas uses UTC",
+        "Alder uses parity",
+    ] {
+        assert!(context.contains(term), "{context}");
+    }
+    let status = cli(&["doctor", "--json"]);
+    assert_eq!(status["matched_project"], 3);
+    assert_eq!(status["live_captures"], 1);
+    assert_eq!(
+        record_by_id(&status["integrations"], "codex")["state"],
+        "active"
+    );
+    assert!(!status.to_string().contains("staged importer"));
+    assert_eq!(
+        fs::read_to_string(project.join(".tree-ring/.gitignore")).unwrap(),
+        "*\n"
+    );
 }
 
 #[test]

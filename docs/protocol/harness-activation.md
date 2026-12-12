@@ -36,6 +36,32 @@ existing project instructions, and a harness without a managed activation
 record remains `needs-user-review` on subsequent status checks. Review and
 reconcile that bounded reference without replacing either instruction file.
 
+### Using a separately installed plugin
+
+Starting with CLI 0.15.14, `integrations enable-plugin --harness codex`
+or `--harness claude-code` can supply a missing activation record after
+`init`. Use `--dry-run` to preview. It creates only
+`.tree-ring/activation/<harness>-plugin.json` and binds the adapter version,
+checkout fingerprint and store ID. The runtime checks the binding against
+the original manifest under the project lock. A conflicting binding, existing
+manifest record or managed lifecycle hook requires review. Repeating a matching
+request is safe. No host approval or plugin installation is performed.
+
+To withdraw this opt-in, stop the host, verify the binding path and move
+only that binding to private storage outside the checkout. The base manifest,
+project instructions, history and database remain intact. Verify with
+`tree-ring doctor`. The separate plugin must use a compatible CLI.
+
+Initialization creates a missing `.tree-ring/.gitignore` with a wildcard.
+Already tracked files and existing ignore rules need individual review.
+`doctor` reports counts for the current normal-sensitivity population,
+including records with missing, placeholder or different project names.
+These counts cover multiple scopes. They cannot predict one worker's exact
+brief. Current captures are live agent checkpoint records. An empty count
+cannot distinguish a skipped checkpoint from one that yielded no useful fact.
+
+### Managed instructions
+
 When initialization creates a missing root `AGENTS.md`, it records ownership
 of only its marked Tree Ring block. Project instructions may later be added or
 edited around that unchanged block without invalidating activation retries.
@@ -56,6 +82,12 @@ automatically migrate or replace a previously published manifest.
 | `needs-user-review` | An existing or changed bridge/manifest cannot be safely replaced or removed, or publication durability is indeterminate. |
 | `unsupported` | No maintained adapter can prove the integration. |
 | `failed` | Detection, installation, preflight, or receipt verification has a concrete diagnostic. |
+
+Status, certification and the console verify recorded file hashes and bounded
+managed blocks before trusting a receipt. Missing or changed owned content
+requires review even when the receipt is fresh. A plugin binding proves only
+the local configuration. Check host trust separately and verify model use
+with a fresh-session task.
 
 A marker, copied skill, or scan never makes a harness `active`. Missing,
 expired, malformed, or mismatched receipts remain `configured-awaiting-proof`.
@@ -108,6 +140,17 @@ both the original basename and the exact normalized alias used by capture.
 Worker profiles remain private: a new worker does not inherit a previous
 worker's agent-scoped notes. Shared publication remains an explicit decision.
 Explicit `tree-ring recall` flags continue to use exact conjunctive filtering.
+For a focused task query with the same visibility as startup, supply the
+actual host identity and a short safe search phrase.
+
+```bash
+tree-ring recall "region changes" --for-session --project example-service \
+  --agent-profile codex --workflow-id workflow-1 --session-id session-1
+```
+
+The four identity fields are required. This mode excludes sensitive records
+and cannot be combined with a scope override. It does not record a lifecycle
+receipt. Supply a task phrase without raw prompts or credentials.
 
 With no safe task hint, preflight builds a startup brief without an FTS keyword
 requirement. It ranks bounded candidates with salience, confidence, recency,

@@ -12,6 +12,10 @@ main.rs parsing, shared actions, onboarding/update, evidence runners and tui; ac
 
 CLI, TUI and onboarding share action implementations. init and welcome --init preserve existing project material. Updates retain the active installation scope and verify release assets.
 
+Doctor reports routing and receipt evidence without reading out private payloads or initializing a missing store. The console uses the same verification as status. Exact recall filters and explicit session visibility are separate modes.
+
+The terminal browser retains selection by memory ID across refreshes. Keep search text entry separate from navigation, expose full details on small screens and label diagnostic counts as snapshots.
+
 ## Work Guidance
 
 Use real command acceptance tests for public argument/path behavior; keep JSON machine-readable and diagnostics truthful.

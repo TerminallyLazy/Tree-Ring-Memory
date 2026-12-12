@@ -38,6 +38,15 @@ Other supported scopes retain their existing meanings. Scope and identity are
 routing metadata, not a read ACL or authentication boundary. Any process with
 filesystem access to the local store can issue unfiltered recall.
 
+In CLI 0.15.14 the default `remember` scope is resolved at write time.
+An explicit project or an initialized canonical store with a matching
+checkout fingerprint selects project scope. Otherwise the default remains
+global. An explicit `--scope global` without a project stays unbound.
+`auto` is a CLI choice and is never serialized as an event scope.
+The dashboard, project evidence writes and lifecycle captures use the same
+project label as startup. Inspect old routing with `tree-ring doctor`.
+Legacy rows are never silently reassigned.
+
 ## Store Write Policy
 
 Write authorization is store-local rather than part of the portable
@@ -135,6 +144,20 @@ cross-worker, cross-workflow, or cross-session false positives. Project and
 global directives remain shared and can surface contradictions across
 producers.
 
+Consolidation derives review guidance from current normal-sensitivity
+sources on each run. It links repeated statements to their source IDs
+and surfaces conflicting directives or explicit review flags. A promotion
+candidate needs at least two distinct qualifying evaluation or evidence
+references with confidence at least 0.75, eligible rings and no review
+flag. Promotion is always a separate decision. Group indexes can still
+include singleton metadata for inspection. Recall excludes those indexes.
+Run `tree-ring consolidate --period-type manual --dry-run` for a preview.
+
+Use `tree-ring supersede OLD_ID REPLACEMENT_ID` to correct a saved fact.
+Both records must be current and have matching project, scope, scope owner
+and sensitivity. Authorization and validation occur in the write transaction.
+History retains the original record.
+
 ## Rings
 
 - `cambium`: fresh active memory
@@ -146,7 +169,13 @@ producers.
 
 ## Recall Defaults
 
-Recall excludes sensitive and superseded memory unless explicitly requested.
+Normal search and startup omit expired, redacted, superseded and sensitive
+events. Repeated statements with matching details, event type and ring
+occupy one result within their visibility partition. The original rows
+remain available for inspection. A multi-slot startup brief reserves room
+for a current decision when one is eligible. Keyword search tries strict
+terms and simple English singular/plural variants before trying a bounded
+partial match on at least two distinct terms.
 Callers may filter by project, agent profile, workflow ID, session ID, and
 scope. A coordinator intentionally omits the agent-profile filter when
 collecting all worker results in one workflow/session. Results should include

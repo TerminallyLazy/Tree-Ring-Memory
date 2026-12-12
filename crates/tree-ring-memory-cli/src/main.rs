@@ -77,6 +77,10 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    #[command(
+        about = "inspect checkout activation, capture and routing without changing the store"
+    )]
+    Doctor,
     #[command(about = "initialize a local memory store")]
     Init {
         #[arg(long, help = "preview initialization without writing any files")]
@@ -94,7 +98,11 @@ enum Command {
         event_type: String,
         #[arg(long, default_value = "cambium")]
         ring: String,
-        #[arg(long, default_value = "global")]
+        #[arg(
+            long,
+            default_value = "auto",
+            help = "auto selects project in an initialized checkout, global otherwise"
+        )]
         scope: String,
         #[arg(long)]
         project: Option<String>,
@@ -197,6 +205,10 @@ enum Command {
     #[command(about = "recall memories")]
     Recall {
         query: String,
+        #[arg(long, requires_all=["project", "agent_profile", "workflow_id", "session_id"],
+              conflicts_with_all=["scope","include_sensitive"],
+              help="use startup visibility for a focused task query across sessions")]
+        for_session: bool,
         #[arg(long)]
         project: Option<String>,
         #[arg(
@@ -226,6 +238,11 @@ enum Command {
         limit: usize,
         #[arg(long)]
         include_sensitive: bool,
+    },
+    #[command(about = "replace a current memory with a reviewed correction in the same scope")]
+    Supersede {
+        old_id: String,
+        replacement_id: String,
     },
     #[command(about = "delete or redact a memory")]
     Forget {
@@ -415,6 +432,15 @@ enum IntegrationCommand {
         #[arg(long, help = "include relative bridge paths and receipt age")]
         verbose: bool,
     },
+    #[command(
+        about = "bind an installed Codex or Claude plugin without modifying project instructions"
+    )]
+    EnablePlugin {
+        #[arg(long)]
+        harness: String,
+        #[arg(long)]
+        dry_run: bool,
+    },
     #[command(about = "apply or preview one maintained harness bridge")]
     Activate {
         #[arg(long)]
@@ -568,7 +594,7 @@ fn run_launch_command(cli: &Cli) -> Option<Result<i32, String>> {
             return Err("only the Claude Code launch wrapper is supported".to_string());
         }
         let project = activation::adapters::ActivationProject::from_memory_root(cli.root.clone())?;
-        let manifest = activation::load_manifest(&cli.root)?;
+        let manifest = activation::manifest::runtime_manifest(&cli.root)?;
         ensure_manifest_preflight_ready(&manifest, harness, false)?;
         let store = SQLiteMemoryStore::open_read_only(cli.root.join("memory.sqlite"))
             .map_err(|error| error.to_string())?;
@@ -638,8 +664,30 @@ fn run(cli: Cli) -> Result<(), String> {
         return welcome::run(&cli.root, *init, *no_animation, cli.json);
     }
 
+    if let Command::Doctor = &cli.command {
+        return commands::doctor::run(&cli.root, cli.json);
+    }
+
     if let Command::Init { dry_run } = &cli.command {
         return run_init(&cli.root, *dry_run, cli.json);
+    }
+
+    if let Command::Integrations {
+        command: IntegrationCommand::EnablePlugin { harness, dry_run },
+    } = &cli.command
+    {
+        let path = activation::bridge::enable_plugin(&cli.root, harness, *dry_run)?;
+        if cli.json {
+            println!(
+                "{}",
+                json!({"harness":harness,"dry_run":dry_run,"binding":path,"proof_required":true})
+            );
+        } else if *dry_run {
+            println!("Proposed plugin binding at {path}. No files written.");
+        } else {
+            println!("Plugin binding at {path}. Open a fresh session with the installed plugin and check tree-ring integrations status --verbose.");
+        }
+        return Ok(());
     }
 
     if let Command::Update { check } = &cli.command {
@@ -762,7 +810,7 @@ fn run(cli: Cli) -> Result<(), String> {
         if activation::bridge::lifecycle_memory_root_absent(&project)? {
             return Ok(());
         }
-        let manifest = activation::load_manifest(&cli.root)?;
+        let manifest = activation::manifest::runtime_manifest(&cli.root)?;
         ensure_manifest_preflight_ready(&manifest, harness, false)?;
         if let Some(preflight) = request.preflight {
             let store =
@@ -1047,6 +1095,7 @@ fn run(cli: Cli) -> Result<(), String> {
         SQLiteMemoryStore::open_with_context(&db_path, context).map_err(|err| err.to_string())?;
 
     match cli.command {
+        Command::Doctor => unreachable!("doctor returns before the shared store route"),
         Command::Init { .. } => unreachable!("init returns before the shared store route"),
         Command::Update { .. } => unreachable!("update returns before the shared store route"),
         Command::Remember {
@@ -1062,6 +1111,20 @@ fn run(cli: Cli) -> Result<(), String> {
             source_ref,
             tags,
         } => {
+            let project = if project.is_none() && scope != "global" {
+                activation::local_project_label(&cli.root)?
+            } else {
+                project
+            };
+            let scope = if scope == "auto" {
+                if project.is_some() {
+                    "project".into()
+                } else {
+                    "global".into()
+                }
+            } else {
+                scope
+            };
             let report = remember_action(
                 &mut store,
                 RememberRequest {
@@ -1136,6 +1199,10 @@ fn run(cli: Cli) -> Result<(), String> {
             score,
             tags,
         } => {
+            let project = match project {
+                None => activation::local_project_label(&cli.root)?,
+                value => value,
+            };
             let event = evidence_event(EvidenceEventRequest {
                 summary,
                 outcome,
@@ -1164,6 +1231,7 @@ fn run(cli: Cli) -> Result<(), String> {
         }
         Command::Recall {
             query,
+            for_session,
             project,
             agent_profile,
             workflow_id,
@@ -1172,6 +1240,18 @@ fn run(cli: Cli) -> Result<(), String> {
             limit,
             include_sensitive,
         } => {
+            if for_session {
+                let report = actions::recall::task_recall(
+                    &store,
+                    &query,
+                    project.as_deref().ok_or("missing project")?,
+                    agent_profile.as_deref().ok_or("missing agent")?,
+                    workflow_id.as_deref().ok_or("missing workflow")?,
+                    session_id.as_deref().ok_or("missing session")?,
+                    limit,
+                )?;
+                return commands::scriptable::print_recall_report(report, cli.json);
+            }
             let report = recall_action(
                 &store,
                 RecallRequest {
@@ -1188,6 +1268,22 @@ fn run(cli: Cli) -> Result<(), String> {
                 },
             )?;
             commands::scriptable::print_recall_report(report, cli.json)?;
+        }
+        Command::Supersede {
+            old_id,
+            replacement_id,
+        } => {
+            store
+                .supersede_current(&old_id, &replacement_id)
+                .map_err(|e| e.to_string())?;
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"ok":true,"superseded":old_id,"replacement":replacement_id})
+                );
+            } else {
+                println!("Superseded {old_id} with {replacement_id}");
+            }
         }
         Command::Forget {
             memory_id,
@@ -1403,6 +1499,7 @@ fn initialize_project(
     String,
 > {
     let (project, scan, candidates) = plan_init(root)?;
+    activation::bridge::protect_store(&project)?;
     let awareness = agent_awareness::ensure_agent_awareness(root)?;
     let context = write_context(None, "cli:init")?;
     let store = SQLiteMemoryStore::open_with_context(root.join("memory.sqlite"), context)
@@ -1431,7 +1528,12 @@ fn initialize_project(
             .iter_mut()
             .find(|entry| entry.id == outcome.harness_id)
         {
-            if outcome.result.state == activation::ActivationState::NeedsUserReview {
+            if outcome.result.state == activation::ActivationState::NeedsUserReview
+                && !entry
+                    .managed_paths
+                    .iter()
+                    .any(|p| p.ends_with("-plugin.json"))
+            {
                 entry.state = outcome.result.state;
                 entry.next_step = outcome.result.next_step;
             }
@@ -1671,12 +1773,14 @@ fn command_actor_profile(command: &Command) -> Option<String> {
 
 fn command_origin(command: &Command) -> &'static str {
     match command {
+        Command::Doctor => "cli:doctor",
         Command::Init { .. } => "cli:init",
         Command::Update { .. } => "cli:update",
         Command::Remember { .. } => "cli:remember",
         Command::Capture { .. } => "cli:capture",
         Command::Evidence { .. } => "cli:evidence",
         Command::Recall { .. } => "cli:recall",
+        Command::Supersede { .. } => "cli:supersede",
         Command::Forget { .. } => "cli:forget",
         Command::Export { .. } => "cli:export",
         Command::Import { .. } => "cli:import",
@@ -1887,6 +1991,20 @@ fn print_consolidation_report(
             report.output_memory_ids.len(),
             report.status
         );
+        for claim in report.guidance.iter().take(12) {
+            let disposition = if claim.needs_review {
+                "review"
+            } else if claim.promotion_candidate {
+                "consider promotion"
+            } else {
+                "repeated"
+            };
+            println!(
+                "  [{disposition}, {} sources] {}",
+                claim.source_memory_ids.len(),
+                claim.summary
+            );
+        }
         if !report.notes.is_empty() {
             println!("{}", report.notes);
         }

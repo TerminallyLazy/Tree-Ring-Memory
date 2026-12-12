@@ -109,8 +109,21 @@ pub struct ConsolidationOutput {
     pub source_memory_ids: Vec<String>,
 }
 
+/// Derived at read time. Only source links and grouping metadata are persisted,
+/// so redaction or supersession never leaves a second copy of a claim behind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConsolidatedClaim {
+    pub summary: String,
+    pub source_memory_ids: Vec<String>,
+    pub distinct_evidence: usize,
+    pub needs_review: bool,
+    pub promotion_candidate: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConsolidationReport {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub guidance: Vec<ConsolidatedClaim>,
     pub id: String,
     pub created_at: String,
     pub period_type: ConsolidationPeriod,
@@ -151,6 +164,7 @@ pub fn consolidate_memories(
     let source_memory_ids: Vec<String> = candidates.iter().map(|event| event.id.clone()).collect();
     if candidates.is_empty() {
         return Ok(ConsolidationReport {
+            guidance: vec![],
             id: generated_consolidation_id(),
             created_at: now_iso(),
             period_type: request.period_type,
@@ -166,6 +180,7 @@ pub fn consolidate_memories(
         });
     }
 
+    let guidance = summarize_claims(&candidates);
     let mut groups: BTreeMap<GroupKey, Vec<&MemoryEvent>> = BTreeMap::new();
     for event in candidates {
         groups.entry(group_key(event)).or_default().push(event);
@@ -186,6 +201,7 @@ pub fn consolidate_memories(
         .collect::<Vec<_>>();
 
     Ok(ConsolidationReport {
+        guidance,
         id: generated_consolidation_id(),
         created_at: now_iso(),
         period_type: request.period_type,
@@ -230,7 +246,12 @@ pub fn period_key_for_datetime(
 }
 
 fn is_candidate(event: &MemoryEvent, request: &ConsolidationRequest, period_key: &str) -> bool {
-    if event.superseded_by.is_some() {
+    if event.superseded_by.is_some()
+        || event.summary == "[REDACTED]"
+        || event.expires_at.as_ref().is_some_and(|expiry| {
+            DateTime::parse_from_rfc3339(expiry).map_or(true, |date| date <= Utc::now())
+        })
+    {
         return false;
     }
     if event.event_type == "summary" && event.source.source_type == "consolidation" {
@@ -275,6 +296,79 @@ fn is_candidate(event: &MemoryEvent, request: &ConsolidationRequest, period_key:
     event.salience >= 0.45
         || matches!(event.ring.as_str(), "heartwood" | "scar" | "seed")
         || matches!(event.retention.as_str(), "durable" | "user_pinned")
+}
+
+fn summarize_claims(events: &[&MemoryEvent]) -> Vec<ConsolidatedClaim> {
+    let mut groups = BTreeMap::new();
+    let mut directives = BTreeMap::new();
+    for &event in events {
+        // Sensitive groups remain counts only. Never copy free-form details,
+        // quotes, identifiers from the host, or control sequences into guidance.
+        if effective_sensitivity(event) != "normal" || event.summary.chars().any(char::is_control) {
+            continue;
+        }
+        let partition = (
+            event.project.as_deref(),
+            event.scope.as_str(),
+            event.scope_owner(),
+        );
+        if let Some((action, subject)) = crate::audit::directive(&event.summary) {
+            directives
+                .entry((partition, subject))
+                .or_insert_with(BTreeSet::new)
+                .insert(action);
+        }
+        groups
+            .entry((partition, event.summary.trim()))
+            .or_insert_with(Vec::new)
+            .push(event);
+    }
+    let mut claims = Vec::new();
+    for ((partition, summary), group) in groups {
+        let conflict = crate::audit::directive(summary).is_some_and(|(_, subject)| {
+            directives
+                .get(&(partition, subject))
+                .is_some_and(|actions| actions.len() > 1)
+        });
+        let needs_review = conflict || group.iter().any(|e| e.review.needs_review);
+        let evidence = group
+            .iter()
+            .filter(|e| {
+                matches!(e.source.source_type.as_str(), "eval" | "evidence")
+                    && matches!(
+                        e.event_type.as_str(),
+                        "evaluation_promotion" | "evaluation_result" | "lesson" | "decision"
+                    )
+                    && e.confidence >= 0.75
+                    && !e.source.ref_.trim().is_empty()
+            })
+            .map(|e| e.source.ref_.trim())
+            .collect::<BTreeSet<_>>();
+        // Repetition alone is not evidence. Promotion remains an explicit
+        // coordinator decision. A conflict still merits review.
+        if group.len() < 2 && !needs_review {
+            continue;
+        }
+        claims.push(ConsolidatedClaim {
+            summary: summary.to_string(),
+            distinct_evidence: evidence.len(),
+            needs_review,
+            promotion_candidate: !needs_review
+                && evidence.len() >= 2
+                && group
+                    .iter()
+                    .all(|e| !matches!(e.ring.as_str(), "heartwood" | "scar" | "seed")),
+            source_memory_ids: group.iter().map(|e| e.id.clone()).collect(),
+        });
+    }
+    claims.sort_by_key(|claim| {
+        (
+            !claim.needs_review,
+            !claim.promotion_candidate,
+            std::cmp::Reverse(claim.source_memory_ids.len()),
+        )
+    });
+    claims
 }
 
 fn group_key(event: &MemoryEvent) -> GroupKey {
@@ -333,13 +427,12 @@ fn build_output(
             events.len()
         )
     } else {
-        let project_label = key.project.as_deref().unwrap_or("global");
         format!(
-            "Consolidated {} {} memory group for project {} in {} ring.",
+            "{} {} source records · {} {}",
             events.len(),
             key.event_type,
-            project_label,
-            key.ring
+            period_type,
+            period_key
         )
     };
     let mut memory = MemoryEvent::new(summary, "summary")?;
@@ -496,6 +589,40 @@ mod tests {
             period_key_for_datetime(ConsolidationPeriod::Yearly, instant),
             "2026"
         );
+    }
+
+    #[test]
+    fn consolidation_keeps_claims_live_and_separates_repetition_from_evidence() {
+        let mut first = event("Use the staged importer.", "ui", "2026-07-05T08:00:00Z");
+        first.event_type = "lesson".into();
+        first.confidence = 0.9;
+        first.source.source_type = "eval".into();
+        first.source.ref_ = "suite-a".into();
+        let mut second = first.clone();
+        second.id = "second".into();
+        let request = ConsolidationRequest::new("manual").unwrap();
+        let report = consolidate_memories(&[first.clone(), second.clone()], &request).unwrap();
+        assert!(!report.guidance[0].promotion_candidate);
+        second.source.ref_ = "suite-b".into();
+        let report = consolidate_memories(&[first.clone(), second.clone()], &request).unwrap();
+        assert!(report.guidance[0].promotion_candidate);
+        assert_eq!(report.guidance[0].summary, first.summary);
+        let mut correction = event("Avoid the staged importer.", "ui", "2026-07-05T09:00:00Z");
+        let report = consolidate_memories(
+            &[first.clone(), second.clone(), correction.clone()],
+            &request,
+        )
+        .unwrap();
+        assert_eq!(report.guidance.len(), 2);
+        assert!(report
+            .guidance
+            .iter()
+            .all(|g| g.needs_review && !g.promotion_candidate));
+        correction.expires_at = Some("2000-01-01T00:00:00Z".into());
+        second.superseded_by = Some(first.id.clone());
+        let report = consolidate_memories(&[first, second, correction], &request).unwrap();
+        assert!(report.guidance.is_empty());
+        assert_eq!(report.candidate_count, 1);
     }
 
     #[test]

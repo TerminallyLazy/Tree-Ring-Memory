@@ -67,6 +67,17 @@ impl Default for RecallOptions<'_> {
     }
 }
 
+/// Payload-free diagnostics about routing, not a proof of model behavior.
+#[derive(Debug, Default)]
+pub struct StoreHealth {
+    pub live: usize,
+    pub matched_project: usize,
+    pub missing_project: usize,
+    pub placeholder_project: usize,
+    pub captures: usize,
+    pub latest_capture_unix: Option<i64>,
+}
+
 pub struct SQLiteMemoryStore {
     connection: Connection,
     write_context: WriteContext,
@@ -526,6 +537,68 @@ impl SQLiteMemoryStore {
             .transpose()
     }
 
+    pub fn health(&self, project: &str, alias: &str) -> TreeRingResult<StoreHealth> {
+        let sql = format!(
+            "WITH live AS (
+            SELECT project,created_at, scope='agent' AND operation_id LIKE 'auto-%'
+              AND json_extract(source_json,'$.ref') LIKE 'agent-checkpoint:%' AS captured
+            FROM memories WHERE superseded_by IS NULL AND sensitivity='normal' {}
+        ) SELECT count(*),count(*) FILTER (WHERE project IN (?1,?2)),
+          count(*) FILTER (WHERE project IS NULL),
+          count(*) FILTER (WHERE project='project' AND project NOT IN (?1,?2)),
+          count(*) FILTER (WHERE captured AND project IN (?1,?2)),
+          max(unixepoch(created_at)) FILTER (WHERE captured AND project IN (?1,?2)) FROM live",
+            search::CURRENT
+        );
+        self.connection
+            .query_row(&sql, params![project, alias], |r| {
+                Ok(StoreHealth {
+                    live: r.get(0)?,
+                    matched_project: r.get(1)?,
+                    missing_project: r.get(2)?,
+                    placeholder_project: r.get(3)?,
+                    captures: r.get(4)?,
+                    latest_capture_unix: r.get(5)?,
+                })
+            })
+            .map_err(sqlite_error_from_rusqlite)
+    }
+
+    /// Compare only on the same connection. SQLite tracks other writers in
+    /// data_version and writes through this connection in total_changes.
+    pub fn change_stamp(&self) -> TreeRingResult<(i64, u64)> {
+        let version = self
+            .connection
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .map_err(sqlite_error_from_rusqlite)?;
+        Ok((version, self.connection.total_changes()))
+    }
+
+    /// A single snapshot for the console. The inventory counts every record,
+    /// while the default browser uses the same live-source rules as recall.
+    pub fn review_rows(&self) -> TreeRingResult<Vec<(MemoryEvent, bool)>> {
+        let sql = format!(
+            "SELECT raw_json, (superseded_by IS NULL {})
+            FROM memories ORDER BY created_at DESC, id",
+            search::CURRENT
+        );
+        let mut statement = self
+            .connection
+            .prepare(&sql)
+            .map_err(sqlite_error_from_rusqlite)?;
+        let mut rows = statement.query([]).map_err(sqlite_error_from_rusqlite)?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite_error_from_rusqlite)? {
+            let memory = search::event_from_row(row).map_err(sqlite_error_from_rusqlite)??;
+            let current = row
+                .get::<_, Option<bool>>(1)
+                .map_err(sqlite_error_from_rusqlite)?
+                .unwrap_or(false);
+            records.push((memory, current));
+        }
+        Ok(records)
+    }
+
     pub fn list_all(&self, include_superseded: bool) -> TreeRingResult<Vec<MemoryEvent>> {
         list_all_on_connection(&self.connection, include_superseded)
     }
@@ -550,25 +623,15 @@ impl SQLiteMemoryStore {
         let Some(fts_query) = format_plain_text_fts_query(query) else {
             return Ok(Vec::new());
         };
-        let sql = if include_superseded {
-            r#"
-            SELECT memories.raw_json
-            FROM memory_fts
-            JOIN memories ON memories.id = memory_fts.id
-            WHERE memory_fts MATCH ?
-            ORDER BY rank
-            "#
-        } else {
-            r#"
-            SELECT memories.raw_json
-            FROM memory_fts
-            JOIN memories ON memories.id = memory_fts.id
-            WHERE memory_fts MATCH ?
-              AND memories.superseded_by IS NULL
-            ORDER BY rank
-            "#
-        };
-        let mut sql = sql.to_string();
+        let mut sql = String::from(
+            "SELECT memories.raw_json FROM memory_fts
+            JOIN memories ON memories.id = memory_fts.id WHERE memory_fts MATCH ?",
+        );
+        if !include_superseded {
+            sql.push_str(search::CURRENT);
+            sql.push_str(" AND memories.superseded_by IS NULL");
+        }
+        sql.push_str(" ORDER BY rank");
         if limit.is_some() {
             sql.push_str(" LIMIT ?");
         }
@@ -683,6 +746,7 @@ impl SQLiteMemoryStore {
         let mut parameters = vec![Value::Text(fts_query.to_string())];
 
         if !include_superseded {
+            sql.push_str(search::CURRENT);
             sql.push_str(" AND memories.superseded_by IS NULL");
         }
         if let Some(project) = project {
@@ -736,6 +800,16 @@ impl SQLiteMemoryStore {
     }
 
     pub fn supersede(&mut self, old_id: &str, new_id: &str) -> TreeRingResult<()> {
+        self.supersede_impl(old_id, new_id, false)
+    }
+
+    /// Interactive corrections must point to a distinct, live replacement
+    /// in exactly the same visibility partition. Verify under the write lock.
+    pub fn supersede_current(&mut self, old_id: &str, new_id: &str) -> TreeRingResult<()> {
+        self.supersede_impl(old_id, new_id, true)
+    }
+
+    fn supersede_impl(&mut self, old_id: &str, new_id: &str, checked: bool) -> TreeRingResult<()> {
         let write_context = self.write_context.clone();
         write::retry_locked(|| {
             let transaction = self
@@ -752,6 +826,28 @@ impl SQLiteMemoryStore {
             {
                 transaction.commit().map_err(sqlite_error_from_rusqlite)?;
                 return Err(error);
+            }
+            if checked {
+                let sql = format!(
+                    "SELECT raw_json FROM memories WHERE id IN (?,?)
+                    AND superseded_by IS NULL {}",
+                    search::CURRENT
+                );
+                let mut statement = transaction
+                    .prepare(&sql)
+                    .map_err(sqlite_error_from_rusqlite)?;
+                let records = search::collect_rows(
+                    statement
+                        .query_map(params![old_id, new_id], search::event_from_row)
+                        .map_err(sqlite_error_from_rusqlite)?,
+                )?;
+                if !matches!(records.as_slice(),[a,b] if a.project==b.project &&
+                    a.scope==b.scope && a.sensitivity==b.sensitivity &&
+                    a.scope_owner()==b.scope_owner())
+                {
+                    return Err(TreeRingError::Validation(
+                        "correction requires two current records in the same project and visibility partition".into()));
+                }
             }
             write::supersede_in_transaction(&transaction, old_id, new_id)?;
             transaction.commit().map_err(sqlite_error_from_rusqlite)?;
@@ -1266,15 +1362,11 @@ impl<'a> MemoryRetriever<'a> {
         }
 
         let mut candidates = Vec::new();
-        let mut seen_queries = HashSet::new();
         let candidate_limit = Some(options.limit.saturating_mul(128).clamp(256, 2048));
-        for search_query in search_queries(query) {
+        for fts_query in ranked_search_queries(query) {
             ensure_recall_deadline(deadline)?;
-            if !seen_queries.insert(search_query.clone()) {
-                continue;
-            }
-            candidates = self.store.search_text_filtered_with_context_limited(
-                &search_query,
+            candidates = self.store.search_fts_filtered_limited(
+                &fts_query,
                 options.project,
                 options.agent_profile,
                 options.workflow_id,
@@ -1288,24 +1380,6 @@ impl<'a> MemoryRetriever<'a> {
             )?;
             if !candidates.is_empty() {
                 break;
-            }
-        }
-        if candidates.is_empty() {
-            ensure_recall_deadline(deadline)?;
-            if let Some(fts_query) = format_plain_text_fts_or_query(query) {
-                candidates = self.store.search_fts_filtered_limited(
-                    &fts_query,
-                    options.project,
-                    options.agent_profile,
-                    options.workflow_id,
-                    options.session_id,
-                    options.scope,
-                    options.rings,
-                    options.event_types,
-                    options.include_sensitive,
-                    options.include_superseded,
-                    candidate_limit,
-                )?;
             }
         }
 
@@ -1337,8 +1411,7 @@ impl<'a> MemoryRetriever<'a> {
             });
         }
         ensure_recall_deadline(deadline)?;
-        results.sort_by(|left, right| right.score.total_cmp(&left.score));
-        results.truncate(options.limit);
+        search::select(&mut results, options.limit, false);
         Ok(results)
     }
 }
@@ -1737,29 +1810,77 @@ fn sqlite_error_from_rusqlite(error: rusqlite::Error) -> TreeRingError {
     }
 }
 
-fn format_plain_text_fts_query(query: &str) -> Option<String> {
-    format_plain_text_fts_query_with_operator(query, " AND ")
-}
-
-fn format_plain_text_fts_or_query(query: &str) -> Option<String> {
-    format_plain_text_fts_query_with_operator(query, " OR ")
-}
-
-fn format_plain_text_fts_query_with_operator(query: &str, operator: &str) -> Option<String> {
-    let terms: Vec<String> = tree_ring_memory_core::recall::terms(query)
+fn search_terms(query: &str) -> impl Iterator<Item = String> {
+    tree_ring_memory_core::recall::terms(query)
         .into_iter()
         .filter(|term| !SEARCH_FILLER_TERMS.contains(&term.as_str()))
-        .map(|term| format!("\"{}\"", term.replace('"', "\"\"")))
+}
+
+fn format_plain_text_fts_query(query: &str) -> Option<String> {
+    let terms: Vec<_> = search_terms(query)
+        .map(|term| format!("\"{term}\""))
         .collect();
-    if terms.is_empty() {
+    (!terms.is_empty()).then(|| terms.join(" AND "))
+}
+
+/// Share the same progressively broader FTS queries across task and exact-filter recall.
+/// Keep the partial match bounded and require at least two distinct concepts.
+fn ranked_search_queries(query: &str) -> impl Iterator<Item = String> + '_ {
+    let strict = search_queries(query)
+        .into_iter()
+        .filter_map(|q| format_plain_text_fts_query(&q));
+    let mut seen = HashSet::new();
+    strict
+        .chain([false, true].into_iter().filter_map(move |partial| {
+            let mut groups = search_terms(query)
+                .map(|term| {
+                    if term.len() < 4
+                        || !term.bytes().all(|c| c.is_ascii_alphabetic())
+                        || term.ends_with("ss")
+                    {
+                        return format!("\"{term}\"");
+                    }
+                    let base = term.strip_suffix('s').unwrap_or(&term);
+                    format!("(\"{base}\" OR \"{base}s\")")
+                })
+                .collect::<Vec<_>>();
+            groups.sort_unstable();
+            groups.dedup();
+            if !partial {
+                return (!groups.is_empty()).then(|| groups.join(" AND "));
+            }
+            partial_fts_match(&groups)
+        }))
+        .filter(move |fts| seen.insert(fts.clone()))
+}
+
+/// Every pair of distinct indices differs in at least one bit. For each bit
+/// require a match on both sides of that partition. This covers all pairs in
+/// O(n log n) FTS terms without accepting one weak word from a long task.
+fn partial_fts_match(groups: &[String]) -> Option<String> {
+    if !(3..=64).contains(&groups.len()) {
         return None;
     }
-    Some(terms.join(operator))
+    let mut clauses = Vec::new();
+    let mut bit = 1;
+    while bit < groups.len() {
+        let mut sides = [Vec::new(), Vec::new()];
+        for (i, term) in groups.iter().enumerate() {
+            sides[usize::from(i & bit != 0)].push(term.as_str());
+        }
+        clauses.push(format!(
+            "(({}) AND ({}))",
+            sides[0].join(" OR "),
+            sides[1].join(" OR ")
+        ));
+        bit <<= 1;
+    }
+    Some(clauses.join(" OR "))
 }
 
 const SEARCH_FILLER_TERMS: &[&str] = &[
     "a", "an", "and", "about", "are", "for", "in", "is", "not", "of", "on", "or", "the", "to",
-    "what",
+    "what", "how", "should", "we", "do", "does", "can", "i", "which", "why", "did", "was",
 ];
 
 fn dox_root_provenance(event: &MemoryEvent) -> TreeRingResult<Option<&str>> {
