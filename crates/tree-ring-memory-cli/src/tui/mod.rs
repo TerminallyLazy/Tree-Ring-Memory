@@ -8,6 +8,7 @@ mod rings;
 mod store_watch;
 mod stream;
 mod theme;
+mod workspace;
 
 use std::path::PathBuf;
 use std::time::Duration;

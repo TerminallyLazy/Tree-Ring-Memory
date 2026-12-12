@@ -1,5 +1,6 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlashCommand {
+    Help,
     Rings,
     Search(String),
     Remember(String),
@@ -26,6 +27,7 @@ pub fn parse_slash_command(input: &str) -> SlashCommand {
     let argument = parts.next().unwrap_or_default().trim().to_string();
 
     match name.as_str() {
+        "help" => SlashCommand::Help,
         "rings" => SlashCommand::Rings,
         "search" => SlashCommand::Search(argument),
         "remember" => SlashCommand::Remember(argument),
@@ -38,7 +40,7 @@ pub fn parse_slash_command(input: &str) -> SlashCommand {
         "consolidate" => SlashCommand::Consolidate,
         "export" => SlashCommand::Export(argument),
         "sync" => SlashCommand::Sync,
-        "integrations" | "connect" => SlashCommand::Integrations,
+        "integrations" | "connect" | "doctor" => SlashCommand::Integrations,
         "evidence" | "proof" => SlashCommand::Evidence(argument),
         "stream" => SlashCommand::Stream,
         "watch" => SlashCommand::Watch,
@@ -48,7 +50,7 @@ pub fn parse_slash_command(input: &str) -> SlashCommand {
 }
 
 pub fn command_help() -> &'static str {
-    "/rings /search <q> /remember <summary> /forget /redact /promote /scar /seed /supersede <old_id> /consolidate /export <file> /sync /integrations /evidence"
+    "/remember <summary>  Save a lesson\n/search <phrase>     Find current records\n/sync                Preview DOX imports\n/doctor              Inspect integration receipts\n/evidence            Read certification reports\n/rings               Expand ring statistics\n/stream  /watch      Show event or store updates\n\nReview the selected memory\n/promote  /scar  /seed   Change its ring\n/supersede <old_id>     Use it as the replacement\n/redact  /forget        Remove content or delete\n/consolidate            Group daily memories\n/export <file>          Export visible classes as JSONL"
 }
 
 #[cfg(test)]

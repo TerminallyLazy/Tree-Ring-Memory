@@ -16,6 +16,8 @@ DOX batch writes check existing project, source and root provenance within the w
 
 Keep group indexes out of working recall. Coalesce repeated results within a partition without deleting provenance. Validate both current records and their visibility in the authorized correction transaction.
 
+Console review reads inventory and current eligibility together. Compare the SQLite data version and local write count on the same connection. Recheck timed expiry even without a write.
+
 ## Work Guidance
 
 Exercise concurrent writes and old-session recall where relevant. Do not weaken privacy or scope checks to fill a result budget.

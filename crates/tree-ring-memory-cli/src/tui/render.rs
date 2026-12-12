@@ -6,12 +6,33 @@ use ratatui::Frame;
 
 use super::actions::{ActionKind, PendingAction};
 use super::app::{App, AppMode};
-use super::input::command_help;
 use super::rings::{ambient_corner_lines, ambient_tree_lines, exploded_ring_lines, ring_style};
 use super::theme;
+use super::workspace::render_workspace;
 
 pub fn render(frame: &mut Frame<'_>, app: &App) {
     let area = frame.area();
+    if matches!(
+        app.mode,
+        AppMode::Help
+            | AppMode::Exploded
+            | AppMode::Detail
+            | AppMode::Integrations
+            | AppMode::Search
+            | AppMode::Evidence
+    ) || (app.mode == AppMode::Default && !app.search_query.is_empty())
+    {
+        render_workspace(frame, area, app);
+        if let Some(pending) = &app.pending_action {
+            render_confirmation(
+                frame,
+                confirmation_rect(area),
+                pending,
+                app.include_sensitive,
+            );
+        }
+        return;
+    }
     if area.width < 72 || area.height < 22 {
         render_compact(frame, area, app);
         return;
@@ -45,39 +66,18 @@ pub fn render(frame: &mut Frame<'_>, app: &App) {
 }
 
 fn render_narrow(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Length(12),
-            Constraint::Min(5),
-            Constraint::Length(3),
-        ])
-        .split(area);
-
+    let vertical = Layout::vertical([
+        Constraint::Length(3),
+        Constraint::Length(12),
+        Constraint::Min(4),
+        Constraint::Length(3),
+    ])
+    .split(area);
     render_header(frame, vertical[0], app);
-    if vertical[1].width >= 66 {
-        let top = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(30), Constraint::Length(36)])
-            .split(vertical[1]);
-        if app.mode == AppMode::Exploded {
-            render_exploded(frame, top[0], app);
-        } else {
-            render_ring_activity(frame, top[0], app);
-        }
-        render_ambient_corner(frame, top[1], app);
-    } else if app.mode == AppMode::Exploded {
-        render_exploded(frame, vertical[1], app);
-    } else {
-        render_ring_activity(frame, vertical[1], app);
-    }
-    let lower = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
-        .split(vertical[2]);
-    render_ring_hud(frame, lower[0], app);
-    render_results(frame, lower[1], app);
+    let top = Layout::horizontal([Constraint::Min(30), Constraint::Length(36)]).split(vertical[1]);
+    render_ring_activity(frame, top[0], app);
+    render_ambient_corner(frame, top[1], app);
+    render_results(frame, vertical[2], app);
     render_footer(frame, vertical[3], app);
 
     if let Some(pending) = &app.pending_action {
@@ -90,9 +90,11 @@ fn render_narrow(frame: &mut Frame<'_>, area: Rect, app: &App) {
     }
 }
 
-fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
+pub(super) fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mode = match app.mode {
-        AppMode::Default => "ambient",
+        AppMode::Detail => "detail",
+        AppMode::Help => "help",
+        AppMode::Default => "browse",
         AppMode::Exploded => "exploded",
         AppMode::Command => "command",
         AppMode::Search => "search",
@@ -100,6 +102,19 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
         AppMode::Watch => "watch",
         AppMode::Integrations => "integrations",
         AppMode::Evidence => "evidence",
+    };
+    let status = if app.mode == AppMode::Integrations {
+        "Receipt check"
+    } else if app.status.starts_with("Store ") {
+        if app.include_sensitive {
+            "Sensitive visible"
+        } else if app.include_superseded {
+            "History visible"
+        } else {
+            "Current"
+        }
+    } else {
+        &app.status
     };
     let header = Paragraph::new(Line::from(vec![
         Span::styled("TREE RING MEMORY", theme::brand()),
@@ -113,137 +128,145 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &App) {
                 theme::dim()
             },
         ),
-        Span::styled("  status: ", theme::dim()),
-        Span::raw(app.status.clone()),
+        Span::styled("  ", theme::dim()),
+        Span::styled(
+            status,
+            if app.include_sensitive || app.include_superseded {
+                theme::warning()
+            } else {
+                theme::title()
+            },
+        ),
     ]))
     .block(theme::plain_panel());
     frame.render_widget(header, area);
 }
 
 fn render_body(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let columns = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([Constraint::Percentage(42), Constraint::Percentage(58)])
-        .split(area);
-    let left = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(64), Constraint::Percentage(36)])
-        .split(columns[0]);
-    let right = if app.mode == AppMode::Evidence {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(10),
-                Constraint::Length(6),
-                Constraint::Min(12),
-            ])
-            .split(columns[1])
-    } else {
-        Layout::default()
-            .direction(Direction::Vertical)
-            .constraints([
-                Constraint::Length(14),
-                Constraint::Percentage(45),
-                Constraint::Percentage(55),
-            ])
-            .split(columns[1])
-    };
-
-    if app.mode == AppMode::Exploded {
-        render_exploded(frame, left[0], app);
-    } else {
-        render_ring_activity(frame, left[0], app);
-    }
-    render_ring_hud(frame, left[1], app);
-    render_ambient_corner(frame, right[0], app);
-    render_results(frame, right[1], app);
-    render_detail(frame, right[2], app);
+    let panels = Layout::horizontal([Constraint::Percentage(37), Constraint::Min(60)]).split(area);
+    let rings = Layout::vertical([
+        Constraint::Length(if area.height >= 24 {
+            14
+        } else if area.height >= 20 {
+            12
+        } else {
+            0
+        }),
+        Constraint::Min(8),
+    ])
+    .split(panels[0]);
+    let records = Layout::vertical([Constraint::Min(6), Constraint::Length(11)]).split(panels[1]);
+    render_ambient_corner(frame, rings[0], app);
+    render_ring_activity(frame, rings[1], app);
+    render_results(frame, records[0], app);
+    render_detail(frame, records[1], app);
 }
 
 fn render_ambient_corner(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    if area.width < 34 || area.height < 11 {
+    if area.width < 34 || area.height < 12 {
         return;
     }
-    frame.render_widget(Clear, area);
-    let paragraph = Paragraph::new(ambient_corner_lines(&app.dashboard, app.tick))
-        .block(theme::panel("Ambient Rings"))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
+    let mut lines = ambient_corner_lines(&app.dashboard, app.tick);
+    let title = if area.height < 14 {
+        lines.remove(0);
+        lines.pop();
+        "Ambient Rings  live"
+    } else {
+        "Ambient Rings"
+    };
+    frame.render_widget(
+        Paragraph::new(lines).centered().block(theme::panel(title)),
+        area,
+    );
 }
 
 fn render_ring_activity(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let paragraph = Paragraph::new(exploded_ring_lines(&app.dashboard, app.selected_ring))
-        .block(theme::panel("Ring Activity"))
-        .wrap(Wrap { trim: false });
-    frame.render_widget(paragraph, area);
+    let width = usize::from(area.width.saturating_sub(28)).min(24);
+    let mut lines = Vec::new();
+    for (i, ring) in app.dashboard.rings.iter().enumerate() {
+        let selected = i == app.selected_ring;
+        let shown = (ring.fullness_level * width as f64).round() as usize;
+        let filled = if ring.total == 0 {
+            0
+        } else {
+            shown.max(1).min(width)
+        };
+        lines.push(Line::from(vec![
+            Span::styled(if selected { "> " } else { "  " }, theme::brand()),
+            Span::styled(format!("{:<10}", ring.ring), ring_style(ring)),
+            Span::styled("━".repeat(filled), ring_style(ring)),
+            Span::styled("─".repeat(width - filled), theme::dim()),
+            Span::styled(
+                format!(" {:>5}", ring.total),
+                if selected {
+                    theme::selected()
+                } else {
+                    theme::title()
+                },
+            ),
+            Span::styled(
+                format!(" {:>5.1}%", ring.fullness_level * 100.0),
+                theme::dim(),
+            ),
+        ]));
+    }
+    if let Some(ring) = app.dashboard.rings.get(app.selected_ring) {
+        if area.height >= 11 {
+            lines.push(Line::from(""));
+            lines.push(Line::styled(
+                format!("  {}  ·  {} private", ring.ring, ring.sensitive_count),
+                theme::accent(),
+            ));
+            lines.push(Line::from(format!(
+                "  Confidence {:.2}  Salience {:.2}",
+                ring.average_confidence, ring.average_salience
+            )));
+        }
+        if area.height >= 12 && ring.total > 0 {
+            lines.push(Line::styled(
+                format!("  {}", ring.top_event_types(2).join("  ")),
+                theme::dim(),
+            ));
+        }
+    }
+    frame.render_widget(
+        Paragraph::new(lines).block(theme::panel("Ring Activity  |  Tab select")),
+        area,
+    );
 }
 
-fn render_exploded(frame: &mut Frame<'_>, area: Rect, app: &App) {
+pub(super) fn render_exploded(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let paragraph = Paragraph::new(exploded_ring_lines(&app.dashboard, app.selected_ring))
         .block(theme::panel("/rings"))
         .wrap(Wrap { trim: false });
     frame.render_widget(paragraph, area);
 }
 
-fn render_ring_hud(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let items: Vec<ListItem<'_>> = app
-        .dashboard
-        .rings
-        .iter()
-        .enumerate()
-        .map(|(index, stats)| {
-            let selected = if index == app.selected_ring { ">" } else { " " };
-            let selector_style = if index == app.selected_ring {
-                theme::secondary_accent().add_modifier(Modifier::BOLD)
-            } else {
-                theme::dim()
-            };
-            let line = Line::from(vec![
-                Span::styled(selected, selector_style),
-                Span::styled(format!(" {:<10}", stats.ring), ring_style(stats)),
-                Span::styled(
-                    format!(" {:>4}", stats.total),
-                    if index == app.selected_ring {
-                        theme::selected()
-                    } else {
-                        theme::title()
-                    },
-                ),
-                Span::styled(
-                    format!(
-                        " avg {:.2}/{:.2} private {}",
-                        stats.average_confidence, stats.average_salience, stats.sensitive_count
-                    ),
-                    theme::dim(),
-                ),
-            ]);
-            ListItem::new(line)
-        })
-        .collect();
-    let list = List::new(items).block(theme::panel("Rings"));
-    frame.render_widget(list, area);
-}
-
-fn render_results(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    if app.mode == AppMode::Evidence {
-        render_evidence_list(frame, area, app);
-        return;
-    }
-    if app.mode == AppMode::Integrations {
-        render_integrations(frame, area, app);
-        return;
-    }
-    let title = if app.search_query.trim().is_empty() {
-        "Memories".to_string()
+pub(super) fn render_results(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let count = app.visible_memory_count();
+    let page = usize::from(area.height.saturating_sub(2)).max(1);
+    let first = viewport_start(app.selected_result, count, page);
+    let label = if !app.search_query.trim().is_empty() {
+        "Results"
+    } else if app.include_superseded {
+        "History"
     } else {
-        format!("Results: {}", app.search_query)
+        "Memories"
     };
+    let mut title = if count == 0 {
+        label.to_string()
+    } else {
+        format!("{label}  {} / {count}", app.selected_result + 1)
+    };
+    if !app.search_query.is_empty() && app.mode != AppMode::Search {
+        title.push_str(&format!("  ·  {}", app.search_query));
+    }
     let items: Vec<ListItem<'_>> = if app.search_query.trim().is_empty() && app.memories.is_empty()
     {
         let message = if app.dashboard.total == 0 {
             "No stored memories yet. /sync previews DOX; /remember saves a lesson."
         } else {
-            "Memories are hidden by visibility filters. i: sensitive, u: superseded."
+            "Hidden by visibility filters. i sensitive | u history"
         };
         vec![ListItem::new(Line::from(Span::styled(
             message,
@@ -253,7 +276,8 @@ fn render_results(frame: &mut Frame<'_>, area: Rect, app: &App) {
         app.memories
             .iter()
             .enumerate()
-            .take(12)
+            .skip(first)
+            .take(page)
             .map(|(index, memory)| {
                 memory_item(
                     index,
@@ -273,6 +297,8 @@ fn render_results(frame: &mut Frame<'_>, area: Rect, app: &App) {
         app.results
             .iter()
             .enumerate()
+            .skip(first)
+            .take(page)
             .map(|(index, result)| {
                 memory_item(
                     index,
@@ -288,49 +314,13 @@ fn render_results(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(list, area);
 }
 
-fn render_integrations(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let items = app
-        .integration_report
-        .as_ref()
-        .map(|report| {
-            report
-                .integrations
-                .iter()
-                .map(|integration| {
-                    let detected = integration.status
-                        == tree_ring_memory_cli::activation::adapters::IntegrationStatus::Detected;
-                    let marker = if detected { "*" } else { " " };
-                    let style = if detected {
-                        theme::selected()
-                    } else {
-                        theme::dim()
-                    };
-                    ListItem::new(Line::from(vec![
-                        Span::styled(marker, theme::secondary_accent()),
-                        Span::styled(format!(" {:<18}", integration.name), style),
-                        Span::styled(
-                            format!(" {:?} {:?}", integration.status, integration.state),
-                            theme::dim(),
-                        ),
-                    ]))
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_else(|| {
-            vec![ListItem::new(Line::from(Span::styled(
-                "Run /integrations to scan.",
-                theme::dim(),
-            )))]
-        });
-    let title = app
-        .integration_report
-        .as_ref()
-        .map(|report| format!("Agent Frameworks: {} detected", report.detected_count))
-        .unwrap_or_else(|| "Agent Frameworks".to_string());
-    frame.render_widget(List::new(items).block(theme::panel(title)), area);
+pub(super) fn viewport_start(selected: usize, len: usize, page: usize) -> usize {
+    selected
+        .saturating_sub(page / 2)
+        .min(len.saturating_sub(page))
 }
 
-fn render_evidence_list(frame: &mut Frame<'_>, area: Rect, app: &App) {
+pub(super) fn render_evidence_list(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let items = if let Some(snapshot) = &app.evidence_snapshot {
         let mut rows = Vec::new();
         let status = snapshot.status.as_str();
@@ -457,45 +447,9 @@ fn memory_item<'a>(
     ]))
 }
 
-fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    if app.mode == AppMode::Evidence {
-        render_evidence_detail(frame, area, app);
-        return;
-    }
+pub(super) fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mut lines = Vec::new();
-    if app.mode == AppMode::Integrations {
-        if let Some(report) = &app.integration_report {
-            lines.push(Line::from(vec![
-                Span::styled("root ", theme::dim()),
-                Span::raw(report.root.display().to_string()),
-            ]));
-            lines.push(Line::from(""));
-            for integration in report.integrations.iter().take(6) {
-                lines.push(Line::from(vec![
-                    Span::styled(format!("{} ", integration.name), theme::brand()),
-                    Span::styled(format!("{:?}", integration.state), theme::dim()),
-                ]));
-                lines.push(Line::from(truncate(&integration.next_step, 140)));
-                if !integration.markers.is_empty() {
-                    lines.push(Line::from(Span::styled(
-                        truncate(
-                            &format!(
-                                "markers: {}",
-                                tree_ring_memory_cli::activation::adapters::format_markers(
-                                    &integration.markers,
-                                )
-                            ),
-                            140,
-                        ),
-                        theme::dim(),
-                    )));
-                }
-                lines.push(Line::from(""));
-            }
-        } else {
-            lines.push(Line::from("Run /integrations to scan local agent markers."));
-        }
-    } else if let Some(memory) = app.selected_memory() {
+    if let Some(memory) = app.selected_memory() {
         let details = if memory.sensitivity == "normal" || app.include_sensitive {
             truncate(&memory.details, 220)
         } else {
@@ -556,20 +510,6 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
         lines.insert(0, Line::from(app.status.clone()));
     }
 
-    if app.mode == AppMode::Command {
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("/", theme::brand()),
-            Span::raw(app.command_buffer.clone()),
-        ]));
-    } else if app.mode == AppMode::Search {
-        lines.push(Line::from(""));
-        lines.push(Line::from(vec![
-            Span::styled("search ", theme::brand()),
-            Span::raw(app.search_query.clone()),
-        ]));
-    }
-
     if !app.live_events.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(Span::styled("live", theme::live())));
@@ -593,7 +533,7 @@ fn render_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(paragraph, area);
 }
 
-fn render_evidence_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
+pub(super) fn render_evidence_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
     let mut lines = Vec::new();
     if let Some(snapshot) = &app.evidence_snapshot {
         lines.push(Line::from(vec![
@@ -747,25 +687,64 @@ fn render_evidence_detail(frame: &mut Frame<'_>, area: Rect, app: &App) {
     frame.render_widget(paragraph, area);
 }
 
-fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
-    let text = if area.width < 104 {
-        format!(
-            "q quit | / cmd | s search | r rings | i sens:{} | u super:{}",
-            app.include_sensitive, app.include_superseded
-        )
-    } else {
-        format!(
-            "q quit | / command | s search | r rings | i sensitive:{} | u superseded:{} | {}",
-            app.include_sensitive,
-            app.include_superseded,
-            command_help()
-        )
+pub(super) fn render_footer(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    let help = match app.mode {
+        AppMode::Search => Some((
+            "Search  |  Enter keep  Esc clear",
+            "",
+            app.search_query.as_str(),
+        )),
+        AppMode::Command => Some((
+            "Command  |  Enter run  Esc cancel",
+            "/",
+            app.command_buffer.as_str(),
+        )),
+        _ => None,
     };
-    let footer = Paragraph::new(text)
-        .style(theme::accent())
-        .block(theme::panel("Actions"))
-        .wrap(Wrap { trim: true });
-    frame.render_widget(footer, area);
+    if let Some((title, prefix, value)) = help {
+        let width = usize::from(area.width.saturating_sub(3)).saturating_sub(prefix.len());
+        let mut used = 0;
+        let mut start = value.len();
+        for (index, ch) in value.char_indices().rev() {
+            used += Span::raw(ch.to_string()).width();
+            if used > width {
+                break;
+            }
+            start = index;
+        }
+        let input = format!("{prefix}{}", &value[start..]);
+        let x = Span::raw(&input).width() as u16;
+        frame.render_widget(
+            Paragraph::new(input)
+                .style(theme::title())
+                .block(theme::panel(title)),
+            area,
+        );
+        if area.width >= 4 && area.height >= 3 {
+            frame.set_cursor_position((area.x + 1 + x, area.y + 1));
+        }
+        return;
+    }
+    let text = match app.mode {
+        AppMode::Integrations => "j/k select | Enter refresh | PgUp/Dn scroll | Esc back".into(),
+        AppMode::Detail => "j/k select | PgUp/Dn scroll | Esc back | ? help".into(),
+        AppMode::Help => "PgUp/Dn scroll | Esc back".into(),
+        AppMode::Evidence => "q quit | / command | Esc back".into(),
+        AppMode::Exploded => "Tab select ring | Esc back".into(),
+        _ if !app.search_query.is_empty() => "j/k select | Enter view | s edit | Esc clear | ? help".into(),
+        _ if area.width < 104 => format!(
+            "q quit | / cmd | s find | Enter view | ? help | i:{} | u history:{}",
+            if app.include_sensitive { "all" } else { "safe" },
+            if app.include_superseded { "on" } else { "off" }
+        ),
+        _ => format!("q quit | / command | s search | Enter view | d checks | ? help | i sensitive:{} | u history:{}",app.include_sensitive,app.include_superseded),
+    };
+    frame.render_widget(
+        Paragraph::new(text)
+            .style(theme::accent())
+            .block(theme::panel("Actions")),
+        area,
+    );
 }
 
 fn render_confirmation(
@@ -835,6 +814,40 @@ fn render_confirmation(
 }
 
 fn render_compact(frame: &mut Frame<'_>, area: Rect, app: &App) {
+    if area.height >= 7
+        && area.width >= 24
+        && app.mode != AppMode::Command
+        && !app.memories.is_empty()
+    {
+        let parts = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Min(3),
+            Constraint::Length(1),
+        ])
+        .split(area);
+        frame.render_widget(
+            Paragraph::new(format!("TREE RING MEMORY  {}", app.status)).style(theme::brand()),
+            parts[0],
+        );
+        render_results(frame, parts[1], app);
+        frame.render_widget(
+            Paragraph::new("s search   Enter view   ? help   q quit").style(theme::accent()),
+            parts[2],
+        );
+        if let Some(pending) = &app.pending_action {
+            render_confirmation(frame, area, pending, app.include_sensitive);
+        }
+        return;
+    }
+    if app.mode == AppMode::Command && area.height >= 7 && area.width >= 24 {
+        let parts = Layout::vertical([Constraint::Min(3), Constraint::Length(3)]).split(area);
+        let info = Paragraph::new(app.status.as_str())
+            .block(theme::panel("TREE RING MEMORY"))
+            .wrap(Wrap { trim: true });
+        frame.render_widget(info, parts[0]);
+        render_footer(frame, parts[1], app);
+        return;
+    }
     let mut lines = vec![Line::from(Span::styled("TREE RING MEMORY", theme::brand()))];
     lines.push(Line::from(format!(
         "total {} | q quit | / command",
@@ -861,7 +874,7 @@ fn render_compact(frame: &mut Frame<'_>, area: Rect, app: &App) {
 
 // Wrap once into explicit display rows so preview scrolling has an exact
 // bound, including long source paths without whitespace.
-fn wrap_preview_text(text: &str, width: u16) -> Vec<Line<'static>> {
+pub(super) fn wrap_preview_text(text: &str, width: u16) -> Vec<Line<'static>> {
     let width = usize::from(width.max(1));
     let mut output = Vec::new();
     for line in text.lines() {
@@ -1182,6 +1195,72 @@ mod tests {
     }
 
     #[test]
+    fn search_scroll_and_inspection_keep_the_selected_memory_visible() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = tempdir().unwrap();
+        let mut app = App::new(dir.path().join(".tree-ring"), None).unwrap();
+        let rows = (0..18)
+            .map(|i| {
+                let mut m =
+                    tree_ring_memory_core::MemoryEvent::new(format!("Jacket {i:02}"), "decision")
+                        .unwrap();
+                m.details = format!("{}\nLast line", "more\n".repeat(24));
+                m
+            })
+            .collect::<Vec<_>>();
+        app.store.put_many(&rows).unwrap();
+        app.tick().unwrap();
+        let key = |app: &mut App, code| {
+            app.handle_key(KeyEvent::new(code, KeyModifiers::NONE))
+                .unwrap()
+        };
+        let draw = |app: &App, w, h| {
+            let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+            terminal.draw(|frame| render(frame, app)).unwrap();
+            terminal.backend().to_string()
+        };
+        for ch in "sjacket".chars() {
+            key(&mut app, KeyCode::Char(ch));
+        }
+        assert_eq!(app.search_query, "jacket");
+        assert_eq!(app.results.len(), 18);
+        assert!(draw(&app, 80, 24).contains("jacket"));
+        key(&mut app, KeyCode::Enter);
+        key(&mut app, KeyCode::Esc);
+        assert!(app.search_query.is_empty());
+        for _ in 0..15 {
+            key(&mut app, KeyCode::Char('j'));
+        }
+        let selection = app.selected_memory().unwrap().clone();
+        for (w, h) in [(60, 14), (80, 24), (120, 36)] {
+            let view = draw(&app, w, h);
+            assert!(
+                view.contains("16 / 18") && view.contains(&selection.summary),
+                "{view}"
+            );
+        }
+        let mut writer =
+            tree_ring_memory_sqlite::SQLiteMemoryStore::open(app.store_path()).unwrap();
+        writer
+            .put(&tree_ring_memory_core::MemoryEvent::new("Unrelated edit", "lesson").unwrap())
+            .unwrap();
+        app.tick().unwrap();
+        assert_eq!(app.selected_memory().unwrap().id, selection.id);
+        key(&mut app, KeyCode::Enter);
+        assert!(draw(&app, 60, 14).contains(&selection.summary));
+        for _ in 0..10 {
+            key(&mut app, KeyCode::PageDown);
+        }
+        assert!(draw(&app, 60, 14).contains("Last line"));
+        key(&mut app, KeyCode::Esc);
+        key(&mut app, KeyCode::Char('/'));
+        app.command_buffer = format!("remember {}tail", "long ".repeat(40));
+        for (w, h) in [(60, 14), (80, 24), (120, 36)] {
+            assert!(draw(&app, w, h).contains("tail"));
+        }
+    }
+
+    #[test]
     fn render_buffer_contains_ambient_rings_and_actions() {
         let dir = tempdir().unwrap();
         let mut app = App::new(dir.path().join(".tree-ring"), None).unwrap();
@@ -1213,7 +1292,9 @@ mod tests {
         assert!(output.contains("Ambient Rings"));
         assert!(output.contains("live"));
         assert!(output.contains("heartwood"));
-        assert!(output.contains("u super:false"));
+        assert!(output.contains("u history:off"));
+        assert!(output.contains("Enter view"));
+        assert!(output.contains("seed"));
     }
 
     #[test]

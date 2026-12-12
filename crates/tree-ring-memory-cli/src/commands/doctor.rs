@@ -33,18 +33,14 @@ pub(crate) fn run(root: &Path, as_json: bool) -> Result<(), String> {
         }
         return Ok(());
     }
-    let alias = activation::local_project_label(root)?.ok_or("missing checkout identity")?;
-    let name = checkout
-        .file_name()
-        .and_then(|v| v.to_str())
-        .ok_or("missing checkout name")?;
     let report = integration_status_action(IntegrationStatusRequest {
         source_root: project.project_root,
         memory_root: root.to_owned(),
         verbose: true,
     })?;
     let store = SQLiteMemoryStore::open_read_only(database).map_err(|e| e.to_string())?;
-    let info = store.health(name, &alias).map_err(|e| e.to_string())?;
+    let info = crate::actions::integrations::project_health(root, &store)?
+        .ok_or("missing checkout identity")?;
     let other = info.live - info.matched_project - info.missing_project - info.placeholder_project;
     if as_json {
         println!(
@@ -67,10 +63,11 @@ pub(crate) fn run(root: &Path, as_json: bool) -> Result<(), String> {
             info.missing_project, info.placeholder_project, other
         );
         println!(
-            "Current project captures {} · last capture (Unix) {}",
+            "Current project captures {} · last capture {}",
             info.captures,
             info.latest_capture_unix
-                .map(|v| v.to_string())
+                .and_then(|v| chrono::DateTime::from_timestamp(v, 0))
+                .map(|v| v.format("%Y-%m-%d %H:%M UTC").to_string())
                 .unwrap_or_else(|| "none".into())
         );
         println!("A receipt proves recall ran. Whether the agent used it is unverified.");

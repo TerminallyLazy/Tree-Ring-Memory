@@ -107,6 +107,26 @@ pub fn scan(request: IntegrationScanRequest) -> IntegrationScanActionReport {
     }
 }
 
+/// Report current routing only for a verified project-local store.
+pub(crate) fn project_health(
+    root: &Path,
+    store: &SQLiteMemoryStore,
+) -> Result<Option<tree_ring_memory_sqlite::StoreHealth>, String> {
+    let Some(alias) = activation::local_project_label(root)? else {
+        return Ok(None);
+    };
+    let project = ActivationProject::from_memory_root(root.to_owned())?;
+    let checkout = fs::canonicalize(project.project_root).map_err(|e| e.to_string())?;
+    let name = checkout
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or("missing checkout name")?;
+    store
+        .health(name, &alias)
+        .map(Some)
+        .map_err(|e| e.to_string())
+}
+
 /// Reads activation state without opening or migrating the SQLite store.
 pub fn status(request: IntegrationStatusRequest) -> Result<IntegrationStatusActionReport, String> {
     let scan = scan_integrations(&request.source_root);

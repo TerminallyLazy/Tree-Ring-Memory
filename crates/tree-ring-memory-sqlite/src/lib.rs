@@ -564,6 +564,41 @@ impl SQLiteMemoryStore {
             .map_err(sqlite_error_from_rusqlite)
     }
 
+    /// Compare only on the same connection. SQLite tracks other writers in
+    /// data_version and writes through this connection in total_changes.
+    pub fn change_stamp(&self) -> TreeRingResult<(i64, u64)> {
+        let version = self
+            .connection
+            .pragma_query_value(None, "data_version", |row| row.get(0))
+            .map_err(sqlite_error_from_rusqlite)?;
+        Ok((version, self.connection.total_changes()))
+    }
+
+    /// A single snapshot for the console. The inventory counts every record,
+    /// while the default browser uses the same live-source rules as recall.
+    pub fn review_rows(&self) -> TreeRingResult<Vec<(MemoryEvent, bool)>> {
+        let sql = format!(
+            "SELECT raw_json, (superseded_by IS NULL {})
+            FROM memories ORDER BY created_at DESC, id",
+            search::CURRENT
+        );
+        let mut statement = self
+            .connection
+            .prepare(&sql)
+            .map_err(sqlite_error_from_rusqlite)?;
+        let mut rows = statement.query([]).map_err(sqlite_error_from_rusqlite)?;
+        let mut records = Vec::new();
+        while let Some(row) = rows.next().map_err(sqlite_error_from_rusqlite)? {
+            let memory = search::event_from_row(row).map_err(sqlite_error_from_rusqlite)??;
+            let current = row
+                .get::<_, Option<bool>>(1)
+                .map_err(sqlite_error_from_rusqlite)?
+                .unwrap_or(false);
+            records.push((memory, current));
+        }
+        Ok(records)
+    }
+
     pub fn list_all(&self, include_superseded: bool) -> TreeRingResult<Vec<MemoryEvent>> {
         list_all_on_connection(&self.connection, include_superseded)
     }
