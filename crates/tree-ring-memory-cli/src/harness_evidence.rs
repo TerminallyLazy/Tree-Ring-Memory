@@ -22,6 +22,7 @@ pub const CERTIFIED_HARNESS_IDS: &[&str] = &[
     "goose",
     "pi",
     "agent-zero",
+    "a0lite",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,7 +159,11 @@ fn probe_record(
             integration.state,
             None,
             [false, false],
-            "not installed locally",
+            if integration.id == "a0lite" {
+                "A0 Lite is not launched during discovery; use the isolated plugin probe"
+            } else {
+                "not installed locally"
+            },
         )
     } else {
         match manifest {

@@ -3,7 +3,7 @@ name: tree-ring-memory
 description: Guides AI agents in using Tree Ring Memory for durable recall, project decisions, user preferences, warnings, future seeds, privacy-safe memory capture, and lifecycle-aware forgetting.
 license: MIT
 metadata:
-  version: "0.15.11"
+  version: "0.15.16"
   tags: "memory, agents, recall, privacy, projects, dox, revolve, skills, cli"
   triggers: "remember this; recall what we decided; what did we learn; tree ring memory; consolidate memory; forget this; project memory; sync DOX; sync Revolve; evidence loop; multi-agent memory"
 ---
@@ -177,6 +177,18 @@ Treat `configured-awaiting-proof`, `active-isolated`, `needs-trust`,
 and `failed` as their exact non-active outcomes. Never say Hermes or another
 unverified runtime is active.
 
+In A0 Lite, use the native `tree_ring_recall` and `tree_ring_capture` tools
+when offered. The bundled plugin recalls private A0 Lite global defaults first,
+then a separate memory for the current trusted project, automatically. Unbound
+projects use private A0 Lite storage. Project decisions override preferences;
+project sources remain authoritative. Capture is project-only. Only the user
+may enter `/tree-ring prefer <safe preference>` interactively for all projects;
+never promote project content or write directly to the private store. Check
+`/tree-ring status` for separate receipts. Switching to a checkout's initialized
+store with `/tree-ring enable` requires user approval. Never grant trust or
+initialize home just because this skill is listed. Use the bundled CLI and A0 Lite identity, not the selected
+provider's identity.
+
 If publication durability becomes indeterminate, do not delete or rewrite the
 published path. Preserve disk material, keep changed harnesses marked
 `needs-user-review` in the returned in-memory manifest, and leave any activation
@@ -224,7 +236,11 @@ working context and select zero to three normal-sensitivity candidates. Zero is
 correct for transient planning, duplicates, unsupported claims, or work with no
 reusable result.
 
-Use the lifecycle-supplied strict `tree-ring capture` command for preferences,
+In A0 Lite, submit candidates before the final reply via `tree_ring_capture`
+with slots 1, 2, 3 (same slot only for a retry). It invokes the strict action
+below; do not issue a second shell capture. No follow-up turn is required.
+
+For shell hooks use the lifecycle-supplied strict `tree-ring capture` command for preferences,
 decisions, validated lessons, warnings, corrections, and future seeds. It fixes
 scope to `agent`, requires project and worker identity, uses distinct indexed
 operation IDs plus `agent-checkpoint:` provenance, and permits only cambium,
@@ -270,6 +286,17 @@ Use these rings:
 - `seed`: unresolved ideas, hypotheses, follow-ups, and future work
 
 Do not promote to `heartwood` from weak evidence. Prefer `outer` or `seed` unless the user confirms durability or the evidence is strong.
+
+## Daily lifecycle (CLI 0.15.16+)
+
+Active open stores age eligible cambium to outer at seven days and group older
+sources in inner after four full UTC weeks following their creation week.
+Use `temporary` only for an explicitly short-lived note (seven days). Never
+infer an expiry for normal memory. Scars, seeds, heartwood, pinned, durable and
+review-required records are protected; heartwood still requires review.
+`tree-ring lifecycle` previews counts without writing. Explicit `--apply` can
+delete expired temporary notes; obtain approval first. In A0 Lite check
+`/tree-ring status` rather than running commands against private stores.
 
 ## Event Types
 

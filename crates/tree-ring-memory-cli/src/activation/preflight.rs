@@ -110,6 +110,23 @@ impl PreflightRequest {
         }
     }
 
+    /// A0 Lite owns the chat ID. Neither the worker nor the workflow can be
+    /// overridden by the model's tool arguments.
+    pub fn a0lite(chat: &str) -> Result<Self, String> {
+        if chat.len() != 32 || !chat.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("invalid A0 Lite chat fingerprint".into());
+        }
+        let session = format!("a0lite-{chat}");
+        Ok(Self::lifecycle_hook(
+            "a0lite",
+            SessionIdentity {
+                agent_profile: "a0lite".into(),
+                workflow_id: session.clone(),
+                session_id: session,
+            },
+        ))
+    }
+
     /// Constructs a request from a validated, harness-owned lifecycle event.
     /// Callers must sanitize the vendor payload before crossing this boundary.
     pub(crate) fn lifecycle_hook(harness_id: impl Into<String>, identity: SessionIdentity) -> Self {
@@ -316,6 +333,25 @@ pub(crate) fn commit_prepared_preflight(
         &prepared.request,
         &prepared.receipt,
     )?;
+    // Only after the durable receipt. A0 Lite schedules its own typed event
+    // so read-only hosts can skip it and long-lived chats can cross midnight.
+    if prepared.snapshot.state == ActivationState::Active && prepared.request.harness_id != "a0lite"
+    {
+        let name = &prepared.snapshot.project_name;
+        let alias = super::project_alias(name);
+        let path = project.memory_root.join("memory.sqlite");
+        for label in [name, &alias] {
+            crate::maintain_on_activity(
+                &path,
+                Some(label),
+                Some(&prepared.request.identity.agent_profile),
+            );
+            crate::maintain_on_activity(&path, Some(label), None);
+            if name == &alias {
+                break;
+            }
+        }
+    }
     Ok(prepared.response)
 }
 
@@ -639,8 +675,10 @@ fn validate_request_contract(request: &PreflightRequest) -> Result<(), Activatio
                 && request.identity.session_id.starts_with("claude-session-")
         }
         PreflightInputContract::LifecycleHook => {
-            matches!(request.harness_id.as_str(), "codex" | "claude-code")
-                && request.context_format == PreflightContextFormat::Json
+            matches!(
+                request.harness_id.as_str(),
+                "codex" | "claude-code" | "a0lite"
+            ) && request.context_format == PreflightContextFormat::Json
         }
     };
     valid
@@ -795,7 +833,8 @@ fn configured_identity_root(project: &ActivationProject) -> Result<&Path, Activa
     }
 }
 
-pub(crate) fn project_scope_name(project: &ActivationProject) -> Result<String, ActivationError> {
+/// Canonical checkout basename for session-scoped queries, before aliasing.
+pub fn project_scope_name(project: &ActivationProject) -> Result<String, ActivationError> {
     canonical_or_original(configured_identity_root(project)?)
         .file_name()
         .and_then(OsStr::to_str)
@@ -835,6 +874,16 @@ fn safe_results(mut results: Vec<RecallResult>) -> Vec<RecallResult> {
         true
     });
     results
+}
+
+/// Use the startup safety and byte budget for tool results, without returning
+/// raw records or issuing another lifecycle receipt.
+pub fn task_context(results: Vec<RecallResult>) -> String {
+    let safe = safe_results(results);
+    if safe.is_empty() {
+        return "No safe matching memories.".into();
+    }
+    safe.iter().map(render_memory_line).collect()
 }
 
 fn render_memory_line(result: &RecallResult) -> String {

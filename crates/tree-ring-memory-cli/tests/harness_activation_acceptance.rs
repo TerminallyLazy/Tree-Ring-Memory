@@ -782,7 +782,24 @@ fn installed_plugin_uses_emitted_identity_after_an_instruction_conflict() {
             ),
         )
     };
+    // Simulate an inactive checkout: the next real startup should catch up
+    // without a write command, daemon or coordinator capability.
+    let db = project.join(".tree-ring/memory.sqlite");
+    let mut expired =
+        tree_ring_memory_core::MemoryEvent::new("Short local note.", "temporary").unwrap();
+    expired.project =
+        tree_ring_memory_cli::activation::local_project_label(&project.join(".tree-ring")).unwrap();
+    expired.scope = "project".into();
+    expired.retention = "ephemeral".into();
+    expired.created_at = "2020-01-01T12:00:00Z".into();
+    expired.expires_at = Some("2020-01-08T12:00:00Z".into());
+    tree_ring_memory_sqlite::SQLiteMemoryStore::open(&db)
+        .unwrap()
+        .put(&expired)
+        .unwrap();
+    assert_eq!(cli(&["--json", "lifecycle"])["deleted"], 1);
     let before = hook("SessionStart", "before");
+    assert_eq!(cli(&["--json", "lifecycle"])["deleted"], 0);
     assert!(!before.to_string().contains("staged importer"));
     let checkpoint = hook("Stop", "before");
     let capture = checkpoint["reason"]
@@ -1856,4 +1873,186 @@ fn assert_success(context: &str, output: &Output) {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn a0lite_requires_opt_in_and_uses_scoped_receipts_and_strict_capture() {
+    let temp = tempdir().unwrap();
+    let project = temp.path().join("Lite Workspace");
+    fs::create_dir_all(project.join(".a0lite")).unwrap();
+    let run = |args: &[&str], input: Value| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_tree-ring"));
+        cmd.current_dir(&project)
+            .arg("--json")
+            .args(args)
+            .env("HOME", temp.path())
+            .env("PATH", "/usr/bin:/bin");
+        hook_output(cmd, &input)
+    };
+    let cli = |args: &[&str]| {
+        let output = run(args, json!({}));
+        assert_success("CLI", &output);
+        output_json("CLI", &output)
+    };
+    let hook = |event: Value| {
+        run(
+            &[
+                "integrations",
+                "hook",
+                "--harness",
+                "a0lite",
+                "--input-json-stdin",
+            ],
+            json!({"chat":"0123456789abcdef0123456789abcdef","event":event}),
+        )
+    };
+    let start = || hook(json!({"type":"SessionStart"}));
+    let absent = start();
+    assert_success("absent", &absent);
+    assert!(absent.stdout.is_empty() && !project.join(".tree-ring").exists());
+    cli(&["init"]);
+    let store = project.join(".tree-ring");
+    let manifest = fs::read(store.join("activation.json")).unwrap();
+    assert_status_state(&cli(&["doctor"]), "a0lite", "needs-plugin");
+    let binding = store.join("activation/a0lite-plugin.json");
+    cli(&[
+        "integrations",
+        "enable-plugin",
+        "--harness",
+        "a0lite",
+        "--dry-run",
+    ]);
+    assert!(!binding.exists());
+    assert!(!start().status.success());
+    for _ in 0..2 {
+        cli(&["integrations", "enable-plugin", "--harness", "a0lite"]);
+    }
+    assert_eq!(manifest, fs::read(store.join("activation.json")).unwrap());
+    assert_status_state(&cli(&["doctor"]), "a0lite", "configured-awaiting-proof");
+    assert!(!hook(json!({"type":"SessionStart", "prompt":"ignored"}))
+        .status
+        .success());
+    let brief = output_json("start", &start());
+    assert_eq!(brief["state"], "active");
+    assert_eq!(brief["receipt"]["harness_id"], "a0lite");
+    assert_eq!(brief["receipt"]["result_count"], 0);
+    let capture = json!({"type":"Capture", "slot":1, "checkpoint":"345ed215-2bd1-4fda-98cb-7136e09e69ca",
+        "event_type":"decision", "summary":"Orchard uses blue widgets."});
+    for (field, invalid) in [
+        ("slot", json!(4)),
+        ("agent_profile", json!("codex")),
+        ("summary", json!("private diagnosis")),
+        ("summary", json!("multi\nline")),
+        ("event_type", json!("heartwood")),
+    ] {
+        let mut bad = capture.clone();
+        bad[field] = invalid;
+        assert!(!hook(bad).status.success(), "accepted {field}");
+    }
+    assert_eq!(
+        output_json("capture", &hook(capture.clone()))["created"],
+        true
+    );
+    assert_eq!(
+        output_json("retry", &hook(capture.clone()))["created"],
+        false
+    );
+    let query = || hook(json!({"type":"Recall", "query":"orchard"}));
+    let result = output_json("recall", &query());
+    assert!(result["context"]
+        .as_str()
+        .unwrap()
+        .contains("Orchard uses blue widgets"));
+    let status = cli(&["doctor"]);
+    assert_status_state(&status, "a0lite", "active");
+    assert_eq!(status["live_captures"], 1);
+    assert_eq!(
+        record_by_id(&status["integrations"], "a0lite")["last_recall_result_count"],
+        0
+    );
+    assert!(!receipt_documents(&store)
+        .values()
+        .any(|s| s.contains("Orchard")));
+    let lifecycle = || hook(json!({"type":"Lifecycle"}));
+    assert!(!hook(json!({"type":"Lifecycle","project":"other"}))
+        .status
+        .success());
+    let db = store.join("memory.sqlite");
+    let mut connection = tree_ring_memory_sqlite::SQLiteMemoryStore::open(&db).unwrap();
+    let mut event = connection.list_all(false).unwrap().pop().unwrap();
+    event.created_at = "2020-01-01T12:00:00Z".into();
+    connection.put(&event).unwrap();
+    let growth = output_json("maintenance", &lifecycle());
+    assert_eq!(growth["inner"], 1);
+    assert_eq!(growth["summaries"], 1);
+    assert!(!growth.to_string().contains("Orchard"));
+    assert_eq!(output_json("retry", &lifecycle())["status"], "current");
+    assert_eq!(
+        output_json("capture retry", &hook(capture.clone()))["created"],
+        false
+    );
+    let mut temporary = capture.clone();
+    temporary["event_type"] = json!("temporary");
+    temporary["slot"] = json!(2);
+    let created = output_json("temporary", &hook(temporary.clone()));
+    assert_eq!(
+        output_json("temporary retry", &hook(temporary))["created"],
+        false
+    );
+    let note = connection
+        .get(created["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(note.retention, "ephemeral");
+    assert_eq!(
+        note.expires_at,
+        tree_ring_memory_core::maintenance::temporary_expiry(&note.created_at)
+    );
+    fs::write(&binding, b"{}").unwrap();
+    assert!(!lifecycle().status.success());
+    assert!(!start().status.success() && !query().status.success());
+    fs::remove_file(binding).unwrap();
+    assert!(!hook(capture).status.success());
+    assert_status_state(&cli(&["doctor"]), "a0lite", "needs-plugin");
+}
+
+#[test]
+fn lifecycle_preview_is_read_only_and_explicit_apply_rechecks_the_store() {
+    let temp = tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_tree-ring"))
+            .current_dir(temp.path())
+            .env_clear()
+            .env("HOME", temp.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("TREE_RING_AUTO_MAINTAIN", "0")
+            .arg("--json")
+            .args(args)
+            .output()
+            .unwrap();
+        assert_success("lifecycle", &output);
+        output_json("lifecycle", &output)
+    };
+    let mut store = tree_ring_memory_sqlite::SQLiteMemoryStore::open(
+        temp.path().join(".tree-ring/memory.sqlite"),
+    )
+    .unwrap();
+    let mut event = tree_ring_memory_core::MemoryEvent::new("Check the labels.", "lesson").unwrap();
+    event.created_at = (chrono::Utc::now() - chrono::Duration::days(9)).to_rfc3339();
+    store.put(&event).unwrap();
+    for (kind, ring) in [
+        ("warning", "scar"),
+        ("seed", "seed"),
+        ("decision", "cambium"),
+    ] {
+        assert_eq!(
+            run(&["remember", "Check fruit quality.", "--event-type", kind])["ring"],
+            ring
+        );
+    }
+    assert_eq!(run(&["lifecycle"])["outer"], 1);
+    assert_eq!(store.get(&event.id).unwrap().unwrap().ring, "cambium");
+    assert_eq!(run(&["lifecycle", "--apply"])["outer"], 1);
+    assert_eq!(store.get(&event.id).unwrap().unwrap().ring, "outer");
+    assert_eq!(run(&["lifecycle", "--apply"])["outer"], 0);
 }

@@ -14,6 +14,9 @@ Core is the domain layer, SQLite owns persistence, CLI composes them. Avoid inde
 
 Keep project identity resolution in activation, shared query and visibility rules in SQLite, and claim grouping in core.
 
+Core plans the daily lifecycle; SQLite serializes scope selection, changes and the daily
+marker; CLI and host integrations trigger it on activity.
+
 ## Work Guidance
 
 Follow the relevant crate contract and keep protocol changes compatible or explicitly versioned.

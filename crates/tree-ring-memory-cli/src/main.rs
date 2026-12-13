@@ -96,7 +96,12 @@ enum Command {
         summary: String,
         #[arg(long)]
         event_type: String,
-        #[arg(long, default_value = "cambium")]
+        #[arg(
+            long,
+            default_value = "cambium",
+            default_value_if("event_type", "warning", "scar"),
+            default_value_if("event_type", "seed", "seed")
+        )]
         ring: String,
         #[arg(
             long,
@@ -142,7 +147,12 @@ enum Command {
         summary: String,
         #[arg(long)]
         event_type: String,
-        #[arg(long, default_value = "cambium")]
+        #[arg(
+            long,
+            default_value = "cambium",
+            default_value_if("event_type", "warning", "scar"),
+            default_value_if("event_type", "seed", "seed")
+        )]
         ring: String,
         #[arg(long)]
         project: String,
@@ -311,6 +321,13 @@ enum Command {
         )]
         force: bool,
     },
+    #[command(about = "preview aging, weekly consolidation and temporary expiry")]
+    Lifecycle {
+        #[arg(long, help = "restrict to this exact project label")]
+        project: Option<String>,
+        #[arg(long, help = "apply the plan now, even if the daily pass already ran")]
+        apply: bool,
+    },
     #[command(about = "plan or apply Rust-owned memory maintenance")]
     Maintain {
         #[arg(long, help = "optional project filter")]
@@ -433,7 +450,7 @@ enum IntegrationCommand {
         verbose: bool,
     },
     #[command(
-        about = "bind an installed Codex or Claude plugin without modifying project instructions"
+        about = "bind an installed Codex, Claude or A0 Lite plugin without modifying project instructions"
     )]
     EnablePlugin {
         #[arg(long)]
@@ -804,6 +821,9 @@ fn run(cli: Cli) -> Result<(), String> {
             return Err("lifecycle hook stdin exceeds 1 MiB".to_string());
         }
         let project = activation::adapters::ActivationProject::from_memory_root(cli.root.clone())?;
+        if harness == "a0lite" {
+            return commands::a0lite::run(&project, &input);
+        }
         let request = activation::parse_lifecycle_hook(&project, harness, &input)?;
         // Inherited hooks also run in linked worktrees that have never opted in.
         // Validate the request and local path first; only an absent root may skip.
@@ -1023,6 +1043,28 @@ fn run(cli: Cli) -> Result<(), String> {
         return Ok(());
     }
 
+    if let Command::Lifecycle { project, apply } = &cli.command {
+        let mut store = if *apply {
+            if !db_path.is_file() || db_path.is_symlink() {
+                return Err("expected an existing memory store".into());
+            }
+            SQLiteMemoryStore::open_with_context(&db_path, write_context(None, "cli:lifecycle")?)
+        } else {
+            SQLiteMemoryStore::open_read_only(&db_path)
+        }
+        .map_err(|err| err.to_string())?;
+        let report = store
+            .lifecycle(project.as_deref(), *apply)
+            .map_err(|err| err.to_string())?;
+        if cli.json {
+            println!("{}", json!(report));
+        } else {
+            println!("Lifecycle {} ({} UTC): {} to outer, {} to inner, {} weekly summaries, {} expired temporary deletions",
+                report.status, report.day, report.outer, report.inner, report.summaries, report.deleted);
+        }
+        return Ok(());
+    }
+
     if let Command::Maintain {
         project,
         include_superseded,
@@ -1095,6 +1137,9 @@ fn run(cli: Cli) -> Result<(), String> {
         SQLiteMemoryStore::open_with_context(&db_path, context).map_err(|err| err.to_string())?;
 
     match cli.command {
+        Command::Lifecycle { .. } => {
+            unreachable!("lifecycle handles preview before the shared store route")
+        }
         Command::Doctor => unreachable!("doctor returns before the shared store route"),
         Command::Init { .. } => unreachable!("init returns before the shared store route"),
         Command::Update { .. } => unreachable!("update returns before the shared store route"),
@@ -1141,6 +1186,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     tags,
                 },
             )?;
+            actions::lifecycle::after_write(&store, &report.memory);
             if cli.json {
                 println!(
                     "{}",
@@ -1177,6 +1223,7 @@ fn run(cli: Cli) -> Result<(), String> {
                     tags,
                 },
             )?;
+            actions::lifecycle::after_write(&store, &report.memory);
             if cli.json {
                 println!(
                     "{}",
@@ -1217,6 +1264,7 @@ fn run(cli: Cli) -> Result<(), String> {
                 tags,
             })?;
             let (event, _created) = store_event_idempotently(&mut store, &event)?;
+            actions::lifecycle::after_write(&store, &event);
             if cli.json {
                 println!(
                     "{}",
@@ -1471,7 +1519,8 @@ fn plan_init(
         .report
         .integrations
         .iter()
-        .filter(|integration| integration.is_candidate())
+        // A0 Lite has no project-owned hook; only enable-plugin may bind it.
+        .filter(|integration| integration.is_candidate() && integration.id != "a0lite")
         .cloned()
         .collect::<Vec<_>>();
     // Agent Zero never trusts a generic project marker, but init must still
@@ -1646,7 +1695,12 @@ fn ensure_manifest_preflight_ready(
     verified_agent_zero_plugin: bool,
 ) -> Result<(), String> {
     let activation = manifest.harnesses.get(harness_id).ok_or_else(|| {
-        "harness has no activation record; run `tree-ring init` first".to_string()
+        if harness_id == "a0lite" {
+            "no A0 Lite binding; run `tree-ring integrations enable-plugin --harness a0lite`"
+                .to_string()
+        } else {
+            "harness has no activation record; run `tree-ring init` first".to_string()
+        }
     })?;
     let normally_eligible = matches!(
         activation.state,
@@ -1786,6 +1840,7 @@ fn command_origin(command: &Command) -> &'static str {
         Command::Import { .. } => "cli:import",
         Command::Audit { .. } => "cli:audit",
         Command::Consolidate { .. } => "cli:consolidate",
+        Command::Lifecycle { .. } => "cli:lifecycle",
         Command::Maintain { .. } => "cli:maintain",
         Command::Policy { command } => match command {
             PolicyCommand::Enable { .. } => "cli:policy-enable",

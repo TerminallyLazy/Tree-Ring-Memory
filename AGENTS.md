@@ -15,7 +15,8 @@ missing generated files do not block ordinary repository work.
 Tree Ring is a Rust workspace for local, lifecycle-aware agent memory. Read
 `README.md` for commands and `docs/protocol/harness-activation.md` for activation.
 Root ownership covers Cargo manifests, `install.sh`, schemas, shared assets,
-marketplace descriptors, `.github/workflows`, and the canonical `skills/` guide.
+marketplace descriptors, `.github/workflows`, the canonical `skills/` guide and
+A0 Lite's root `plugin.json` (its GitHub loader installs the repository root).
 
 ## DOX framework
 
@@ -57,6 +58,9 @@ Local memory databases, receipts, private credentials, and generated runtime
 files are not DOX documents to publish. Installed third-party skills retain
 their own instructions; do not recursively rewrite their contents.
 
+Daily maintenance is shared runtime behavior. Keep it separate from recall proof and
+model permissions. Never infer expiry or heartwood status from age.
+
 ## Work and verification
 
 Keep behavior in the Rust core, SQLite implementation, and shared CLI actions.
@@ -78,6 +82,7 @@ and external marketplace submission as distinct outcomes.
 ## Child DOX Index
 
 - [crates/AGENTS.md](crates/AGENTS.md) — Rust workspace and crate boundaries.
+- [extensions/AGENTS.md](extensions/AGENTS.md) — A0 Lite host hooks and tools.
 - [plugins/AGENTS.md](plugins/AGENTS.md) — Codex and Claude packaging and lifecycle hooks.
 - [scripts/AGENTS.md](scripts/AGENTS.md) — Validation, certification, installer and release tooling.
 - [docs/AGENTS.md](docs/AGENTS.md) — Published documentation, protocol contracts and design records.

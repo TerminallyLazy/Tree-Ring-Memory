@@ -173,6 +173,7 @@ global_install_kb=$(size_kb_path "$global_root/home/.local")
 grep -F 'Tree Ring Memory PATH' "$global_root/home/.zshrc" > /dev/null \
   || fail "global install did not write PATH block"
 
+mkdir -p "$TMP_DIR/cli-smoke" "$TMP_DIR/import-bench"
 smoke_root="$TMP_DIR/cli-smoke/.tree-ring"
 "$BIN" --root "$smoke_root" --json init > "$OUT_DIR/cli-init.json"
 "$BIN" --root "$smoke_root" --json remember \
@@ -347,7 +348,7 @@ Generated: $created_at
 - 50k extended metrics: $([ "$EXTENDED" = "1" ] && printf 'recorded in `performance-50000.out`' || printf 'skipped')
 - memory quality scenarios: passed
 - memory quality summary: \`quality/quality-summary.md\`
-- harness activation fixture: 6 explicit skips without fresh-session receipts
+- harness activation fixture: 7 explicit skips without fresh-session receipts
 - Agent Zero plugin smoke: $(printf '%s' "$agent_zero_status" | tr -d '"')
 
 Machine-readable metrics: \`metrics.json\`
@@ -363,6 +364,7 @@ require_file "$OUT_DIR/harness/opencode.json"
 require_file "$OUT_DIR/harness/goose.json"
 require_file "$OUT_DIR/harness/pi.json"
 require_file "$OUT_DIR/harness/agent-zero.json"
+require_file "$OUT_DIR/harness/a0lite.json"
 # This fixture deliberately provides markers and generated guidance without
 # fresh-session preflight receipts. Certification must preserve that boundary:
 # every harness is skipped, and none may be promoted to pass from markers alone.
@@ -370,14 +372,16 @@ grep -E '"pass_count"[[:space:]]*:[[:space:]]*0' "$OUT_DIR/harness-certification
   || fail "harness certification did not report pass_count 0"
 grep -E '"fail_count"[[:space:]]*:[[:space:]]*0' "$OUT_DIR/harness-certification.json" > /dev/null \
   || fail "harness certification did not report fail_count 0"
-grep -E '"skip_count"[[:space:]]*:[[:space:]]*6' "$OUT_DIR/harness-certification.json" > /dev/null \
-  || fail "harness certification did not report skip_count 6"
+grep -E '"skip_count"[[:space:]]*:[[:space:]]*7' "$OUT_DIR/harness-certification.json" > /dev/null \
+  || fail "harness certification did not report skip_count 7"
 grep -E '"status"[[:space:]]*:[[:space:]]*"skip"' "$OUT_DIR/harness/codex.json" > /dev/null \
   || fail "codex harness did not report skip status"
 grep -E '"status"[[:space:]]*:[[:space:]]*"skip"' "$OUT_DIR/harness/pi.json" > /dev/null \
   || fail "pi harness did not report skip status"
 grep -E '"status"[[:space:]]*:[[:space:]]*"skip"' "$OUT_DIR/harness/agent-zero.json" > /dev/null \
   || fail "agent-zero harness did not report skip status"
+grep -E '"status"[[:space:]]*:[[:space:]]*"skip"' "$OUT_DIR/harness/a0lite.json" > /dev/null \
+  || fail "a0lite harness did not report skip status"
 grep -F '"harness"' "$INDEX" > /dev/null \
   || fail "evidence index did not include harness records"
 grep -F '"codex"' "$INDEX" > /dev/null \

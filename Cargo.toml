@@ -7,7 +7,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.15.14"
+version = "0.15.16"
 edition = "2021"
 license = "MIT"
 authors = ["TerminallyLazy"]
@@ -28,3 +28,6 @@ tempfile = "3"
 thiserror = "1"
 uuid = { version = "1", features = ["v4"] }
 ratatui = "0.30.2"
+
+[profile.release]
+strip = "symbols"

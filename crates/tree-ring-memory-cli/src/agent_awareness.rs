@@ -84,6 +84,7 @@ tree-ring export --output memories.jsonl
 tree-ring import memories.jsonl --dry-run
 tree-ring audit --audit-type all
 tree-ring consolidate --period-type manual --dry-run
+tree-ring lifecycle
 tree-ring maintain
 tree-ring dox sync --source-root . --dry-run
 tree-ring revolve sync --source-root revolve --dry-run
@@ -458,6 +459,7 @@ Read `CLI.md` for local commands. Common commands:
 tree-ring --root {root} recall "project startup warnings"
 tree-ring --root {root} remember "Use project-scoped recall before risky changes." --event-type lesson --scope project
 tree-ring --root {root} evidence "A promoted evaluation fixed stale state." --outcome promoted --evidence-ref evals/run-042 --score 0.91
+tree-ring --root {root} lifecycle
 tree-ring --root {root} forget mem_example --mode redact --reason "remove sensitive detail"
 tree-ring --root {root} dox sync --source-root . --dry-run
 tree-ring --root {root} revolve sync --source-root revolve --dry-run

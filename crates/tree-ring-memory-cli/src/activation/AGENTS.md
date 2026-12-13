@@ -14,9 +14,18 @@ Use SessionStart/SubagentStart for recall and Stop/SubagentStop for bounded agen
 
 Resolve startup, stop and local writes against the same canonical checkout. A plugin binding may fill an absent record only in the runtime view. Preserve the base manifest and verify owned files and managed blocks before accepting receipts.
 
+Check maintenance only after successful active receipt publication, separately for the
+current agent and shared partition. A0 Lite instead requests its own scoped Lifecycle
+event; never tie maintenance success to activation.
+
 ## Work Guidance
 
 Keep root AGENTS.md references separate from .tree-ring guidance. Never scrape transcripts, manufacture receipts, or treat an Agent Zero marker as installed plugin capability.
+
+A0 Lite is a separate, plugin-only adapter. No init-time bridge, executable
+probe or provider-derived identity. Only a validated checkout binding in the
+runtime view and a successful SessionStart preflight can establish active
+status. Focused tool recall must not mint startup proof.
 
 Agent Zero capability contracts pair an exact plugin version with its minimum
 runtime and minor series. Coordinate the core allowlist and plugin descriptor

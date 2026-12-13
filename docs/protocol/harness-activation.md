@@ -47,6 +47,14 @@ the original manifest under the project lock. A conflicting binding, existing
 manifest record or managed lifecycle hook requires review. Repeating a matching
 request is safe. No host approval or plugin installation is performed.
 
+The `a0lite` adapter (version 1, CLI 0.15.15) uses this same binding mechanism
+exclusively. `init` never publishes an A0 Lite hook or base manifest entry.
+A `.a0lite` marker is discovery only. `integrations enable-plugin --harness
+a0lite` creates `.tree-ring/activation/a0lite-plugin.json`. No matching binding
+means `needs-plugin`; a valid binding without proof is `configured-awaiting-proof`.
+Host trust and plugin enablement are checked separately in A0 Lite. Do not
+substitute the full Agent Zero capability descriptor or a provider's harness.
+
 To withdraw this opt-in, stop the host, verify the binding path and move
 only that binding to private storage outside the checkout. The base manifest,
 project instructions, history and database remain intact. Verify with
@@ -78,7 +86,7 @@ automatically migrate or replace a previously published manifest.
 | `active-isolated` | Preflight succeeded against a store that does not match this project's canonical store. |
 | `needs-trust` | The runtime needs its own user approval before project resources load. |
 | `needs-project-mount` | The runtime cannot reach the canonical project root. |
-| `needs-plugin` | The passive Agent Zero binding exists, but its separate compatible `tree_ring_memory` plugin is absent, disabled, invalid, or not available to this command. |
+| `needs-plugin` | A0 Lite has no project binding, or the passive Agent Zero binding lacks an available compatible plugin descriptor. |
 | `needs-user-review` | An existing or changed bridge/manifest cannot be safely replaced or removed, or publication durability is indeterminate. |
 | `unsupported` | No maintained adapter can prove the integration. |
 | `failed` | Detection, installation, preflight, or receipt verification has a concrete diagnostic. |
@@ -355,6 +363,56 @@ set; it is still valid only after preflight successfully renders safe context
 and persists the receipt.
 Receipt freshness is derived from `recorded_at` and the 30-day retention
 window; no expiry timestamp is serialized.
+
+### A0 Lite plugin events
+
+The [A0 Lite plugin](../integrations/a0lite.md) invokes `tree-ring --root
+.tree-ring integrations hook --harness a0lite --input-json-stdin` from the
+private `$A0LITE_HOME/tree-ring-global` directory and, independently, for the
+nearest trusted project. Without an explicit checkout binding the latter uses
+`$A0LITE_HOME/tree-ring-projects/<SHA-256 of canonical project path>`. An
+explicit binding selects the checkout instead; a broken binding is an error.
+The host initializes and binds only new private directories with its bundled
+CLI. It never initializes a checkout or grants trust. Each layer has a separate manifest, scoped
+store, fingerprint and receipt. The host labels global preferences first and
+project decisions second; project decisions take precedence. The model cannot
+write global memory. Only an interactive user can submit a global preference,
+using a separate `Capture` checkpoint with slot 1 and type `preference`.
+
+The request has exactly `chat` (32 hex digits derived from
+the host chat ID or random for an unsaved pipe) and `event`. The CLI derives
+both session and workflow as `a0lite-<chat>` and fixes the worker to `a0lite`.
+It rejects unknown fields, foreign stores, invalid bindings and symlinked
+databases. Neither project paths nor credentials are model arguments.
+
+| `event.type` | Other event fields | Success response |
+| --- | --- | --- |
+| `SessionStart` | None | JSON `state`, bounded `context`, redacted `receipt`, or a quiet skip when no store exists |
+| `Recall` | `query`: a safe phrase up to 256 bytes | `context`: safe scoped summaries, no receipt |
+| `Lifecycle` (CLI 0.15.16+) | None | UTC day, status (`applied`, `current`, `coordinated`) and counts (`outer`, `inner`, `summaries`, `deleted`); no receipt or content |
+| `Capture` | `checkpoint`: host-generated UUID per turn; `slot`: 1–3; `summary`: single line up to 512 bytes; `event_type`: decision, preference, lesson, warning, correction, seed or temporary (seven days, CLI 0.15.16+) | `id`, `created`; the strict capture action enforces normal sensitivity and idempotent slots |
+
+The first turn runs preflight before the model call. The extension attaches
+each successful brief as data and offers recall only for those layers. Project
+capture is a model decision before the final reply, not a stop veto or an extra
+model call. It requires a successful project preflight.
+Warnings use scar, seeds use seed, and the remaining types use cambium. No
+prompt, transcript, tool output or generated reply is scanned for candidates.
+
+### Daily maintenance (CLI 0.15.16+)
+
+After a successful active preflight and durable receipt, CLI harnesses check
+maintenance for the current project label and alias, separately for shared
+and current agent records. A0 Lite instead sends `Lifecycle` after verifying
+its receipt, only for its own agent partition under the project alias. Each
+active layer checks again on the first turn of a new UTC day. No model tool
+controls this event. Read-only A0 Lite workers do not request it.
+
+Maintenance uses a separate short-lock transaction and does not contribute
+to proof. It never runs for failed or isolated preflights, inherits no
+coordinator capability, and cannot revoke a successful recall. See the
+[daily lifecycle policy](../../README.md#daily-lifecycle) for expiry, aging,
+operational controls and catch-up behavior.
 
 ### Codex and Claude Code lifecycle-hook input
 
