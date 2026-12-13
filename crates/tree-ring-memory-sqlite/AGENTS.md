@@ -18,6 +18,10 @@ Keep group indexes out of working recall. Coalesce repeated results within a par
 
 Console review reads inventory and current eligibility together. Compare the SQLite data version and local write count on the same connection. Recheck timed expiry even without a write.
 
+Lifecycle runs commit ring changes, weekly indexes, expired temporary deletions and the
+per-partition daily marker together. Automatic runs use existing open v3 stores only.
+Explicit lifecycle apply requires coordinator authorization in coordinated stores.
+
 ## Work Guidance
 
 Exercise concurrent writes and old-session recall where relevant. Do not weaken privacy or scope checks to fill a result budget.

@@ -1,3 +1,4 @@
+use tree_ring_memory_core::maintenance::temporary_expiry;
 use tree_ring_memory_core::{MemoryEvent, MemorySource, SensitivityGuard};
 use tree_ring_memory_sqlite::{PutOutcome, SQLiteMemoryStore};
 
@@ -63,6 +64,13 @@ pub fn remember(
     let mut event =
         MemoryEvent::new(request.summary, request.event_type).map_err(|err| err.to_string())?;
     event.ring = request.ring;
+    if event.event_type == "temporary" {
+        if event.ring != "cambium" {
+            return Err("temporary notes require cambium".into());
+        }
+        event.retention = "ephemeral".into();
+        event.expires_at = temporary_expiry(&event.created_at);
+    }
     event.scope = request.scope;
     event.project = request.project;
     event.agent_profile = request.agent_profile;
@@ -97,7 +105,7 @@ pub fn capture(
 ) -> ActionResult<RememberReport> {
     let allowed = matches!(
         (request.event_type.as_str(), request.ring.as_str()),
-        ("preference" | "decision", "cambium")
+        ("preference" | "decision" | "temporary", "cambium")
             | ("lesson" | "correction", "cambium" | "scar")
             | ("warning", "scar")
             | ("seed", "seed")
@@ -192,13 +200,23 @@ pub fn store_event_idempotently(
 }
 
 fn same_write_intent(existing: &MemoryEvent, requested: &MemoryEvent) -> bool {
+    // Compare the original intent even after an automatic ring transition.
+    let (ring, links) = match existing.links.split_last() {
+        Some((link, links))
+            if link.link_type == "aged_from"
+                && matches!(existing.ring.as_str(), "outer" | "inner") =>
+        {
+            (link.target.as_str(), links)
+        }
+        _ => (existing.ring.as_str(), existing.links.as_slice()),
+    };
     existing.project == requested.project
         && existing.agent_profile == requested.agent_profile
         && existing.workflow_id == requested.workflow_id
         && existing.session_id == requested.session_id
         && existing.operation_id == requested.operation_id
         && existing.scope == requested.scope
-        && existing.ring == requested.ring
+        && ring == requested.ring
         && existing.event_type == requested.event_type
         && existing.summary == requested.summary
         && existing.details == requested.details
@@ -208,9 +226,12 @@ fn same_write_intent(existing: &MemoryEvent, requested: &MemoryEvent) -> bool {
         && existing.confidence == requested.confidence
         && existing.sensitivity == requested.sensitivity
         && existing.retention == requested.retention
-        && existing.expires_at == requested.expires_at
+        && (existing.expires_at == requested.expires_at
+            || (requested.event_type == "temporary"
+                && existing.expires_at.is_some()
+                && existing.expires_at == temporary_expiry(&existing.created_at)))
         && existing.supersedes == requested.supersedes
-        && existing.links == requested.links
+        && links == requested.links
 }
 
 #[cfg(test)]

@@ -390,10 +390,11 @@ struct DeclarativeAdapter {
 enum AdapterSupport {
     Maintained,
     AgentZero,
+    PluginOnly,
     Unsupported,
 }
 
-const ADAPTERS: [DeclarativeAdapter; 7] = [
+const ADAPTERS: [DeclarativeAdapter; 8] = [
     DeclarativeAdapter {
         id: "codex",
         version: "4",
@@ -438,6 +439,16 @@ const ADAPTERS: [DeclarativeAdapter; 7] = [
         support: AdapterSupport::AgentZero,
     },
     DeclarativeAdapter {
+        id: "a0lite",
+        version: "1",
+        display_name: "Agent Zero Lite",
+        command: "a0lite",
+        capability: AdapterCapability::NativePreflight,
+        markers: &[".a0lite"],
+        home_markers: &[],
+        support: AdapterSupport::PluginOnly,
+    },
+    DeclarativeAdapter {
         id: "hermes",
         version: "0",
         display_name: "Hermes",
@@ -469,7 +480,7 @@ const ADAPTERS: [DeclarativeAdapter; 7] = [
     },
 ];
 
-/// The four adapters with a maintained activation contract.
+/// The adapters with a maintained activation contract.
 pub fn maintained_adapters() -> Vec<&'static dyn HarnessAdapter> {
     ADAPTERS
         .iter()
@@ -630,6 +641,7 @@ impl HarnessAdapter for DeclarativeAdapter {
 
         let state = match self.support {
             AdapterSupport::Unsupported => ActivationState::Unsupported,
+            AdapterSupport::PluginOnly => ActivationState::NeedsPlugin,
             AdapterSupport::AgentZero => match env.agent_zero_plugin_manifest() {
                 Some(manifest) if manifest.is_compatible() => {
                     ActivationState::ConfiguredAwaitingProof
@@ -648,7 +660,13 @@ impl HarnessAdapter for DeclarativeAdapter {
             id: self.id.to_string(),
             name: self.display_name.to_string(),
             capability: self.capability,
-            executable_version: env.executable_version(self.command),
+            // A0 Lite routes command-line invocations to a running session;
+            // --version is not a passive probe. Never boot a host to scan it.
+            executable_version: if self.support == AdapterSupport::PluginOnly {
+                None
+            } else {
+                env.executable_version(self.command)
+            },
             status,
             state,
             markers,
@@ -696,6 +714,9 @@ fn next_step(support: AdapterSupport, state: ActivationState) -> &'static str {
     match (support, state) {
         (AdapterSupport::AgentZero, ActivationState::NeedsPlugin) => {
             "Install or enable the compatible separate tree_ring_memory Agent Zero plugin."
+        }
+        (AdapterSupport::PluginOnly, _) => {
+            "Install the A0 Lite plugin and run tree-ring integrations enable-plugin --harness a0lite in this checkout."
         }
         (AdapterSupport::Unsupported, _) => {
             "Author and register a native harness adapter before claiming Tree Ring activation."
@@ -947,20 +968,25 @@ mod tests {
     }
 
     #[test]
-    fn registry_has_exactly_four_maintained_adapters_and_three_explicitly_unsupported_ones() {
+    fn registry_has_five_maintained_adapters_and_three_explicitly_unsupported_ones() {
         let maintained = maintained_adapters();
-        assert_eq!(maintained.len(), 4);
+        assert_eq!(maintained.len(), 5);
         assert_eq!(
             maintained
                 .iter()
                 .map(|adapter| adapter.id())
                 .collect::<Vec<_>>(),
-            vec!["codex", "claude-code", "pi", "agent-zero"]
+            vec!["codex", "claude-code", "pi", "agent-zero", "a0lite"]
         );
         assert_eq!(adapter_version("codex"), Some("4"));
         assert_eq!(adapter_version("claude-code"), Some("4"));
         assert_eq!(adapter_version("pi"), Some("1"));
         assert_eq!(adapter_version("agent-zero"), Some("1"));
+        assert_eq!(adapter_version("a0lite"), Some("1"));
+        assert!(plan_activation("a0lite", &project())
+            .unwrap()
+            .writes
+            .is_empty());
         for id in ["hermes", "opencode", "goose"] {
             assert_eq!(
                 plan_activation(id, &project()).unwrap().state,
@@ -973,7 +999,7 @@ mod tests {
     fn maintained_hook_harnesses_advertise_native_preflight() {
         let report = detect_adapters(&project(), &FakeEnvironment::default());
 
-        for harness_id in ["codex", "claude-code", "pi", "agent-zero"] {
+        for harness_id in ["codex", "claude-code", "pi", "agent-zero", "a0lite"] {
             assert_eq!(
                 report.by_id(harness_id).unwrap().capability,
                 AdapterCapability::NativePreflight,

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Validate the repo-scoped Codex and Claude Code plugin packages."""
+"""Validate the repo-scoped A0 Lite, Codex and Claude Code plugin packages."""
 
 from __future__ import annotations
 
+import ast
 import copy
 import importlib.util
 import json
@@ -696,7 +697,20 @@ def validate_shared_contract() -> None:
             )
 
 
+def validate_a0lite() -> None:
+    meta = load_json(ROOT / "plugin.json")
+    require(meta.get("name") == "terminallylazy/tree_ring_memory", "unexpected A0 Lite plugin ID")
+    require(meta.get("a0lite") == ">=0.10.1,<1", "check A0 Lite host compatibility")
+    require(meta.get("version") and meta.get("title") and meta.get("description"), "incomplete A0 Lite listing")
+    extension = ROOT / "extensions/tree_ring.py"
+    ast.parse(extension.read_text(encoding="utf-8"), filename=str(extension))
+    require_markers(extension, ['@command("tree-ring"', '"extensions.agent.turn"',
+                                '"tree_ring_recall"', '"tree_ring_capture"', '"--input-json-stdin"', '"Lifecycle"', '"temporary"'])
+    require_markers(ROOT / "docs/integrations/a0lite.md", [meta["name"], "/tree-ring enable", "/tree-ring status"])
+
+
 def main() -> None:
+    validate_a0lite()
     validate_codex()
     validate_codex_skills_only()
     validate_claude()

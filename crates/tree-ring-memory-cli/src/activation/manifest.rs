@@ -662,6 +662,7 @@ fn allowed_owned_file(harness_id: &str, path: &str) -> bool {
             ".agents/skills/tree-ring-memory/SKILL.md" | ".pi/extensions/tree-ring-memory.ts"
         ),
         "agent-zero" => path == ".tree-ring/activation/agent-zero.json",
+        "a0lite" => path == ".tree-ring/activation/a0lite-plugin.json",
         _ => false,
     }
 }

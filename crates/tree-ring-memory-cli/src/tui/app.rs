@@ -495,6 +495,7 @@ impl App {
                 tags: Vec::new(),
             },
         )?;
+        crate::actions::lifecycle::after_write(&self.store, &report.memory);
         self.status = format!("remembered {}", report.memory.id);
         self.refresh_store()
     }

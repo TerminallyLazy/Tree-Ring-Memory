@@ -1616,12 +1616,12 @@ pub fn enable_plugin(root: &Path, harness: &str, dry_run: bool) -> Result<String
         );
     }
     let (path, bytes, _) = plugin_record(harness, &manifest)?;
-    let hook = if harness == "codex" {
-        ".codex/hooks.json"
-    } else {
-        ".claude/settings.json"
+    let existing = match harness {
+        "codex" => fs.read_optional(Path::new(".codex/hooks.json"))?,
+        "claude-code" => fs.read_optional(Path::new(".claude/settings.json"))?,
+        _ => None,
     };
-    if let Some(contents) = fs.read_optional(Path::new(hook))? {
+    if let Some(contents) = existing {
         if String::from_utf8_lossy(&contents).contains("Tree Ring Memory managed lifecycle") {
             return Err("existing managed lifecycle hook needs review".into());
         }
@@ -1636,12 +1636,17 @@ pub fn enable_plugin(root: &Path, harness: &str, dry_run: bool) -> Result<String
     Ok(path.display().to_string())
 }
 
+const PLUGIN_HARNESSES: [&str; 3] = ["codex", "claude-code", "a0lite"];
+
 fn plugin_record(
     id: &str,
     manifest: &ActivationManifest,
 ) -> Result<(PathBuf, Vec<u8>, HarnessActivation), String> {
-    if !matches!(id, "codex" | "claude-code") {
-        return Err("plugin mode supports codex and claude-code only".into());
+    if !PLUGIN_HARNESSES.contains(&id) {
+        return Err(format!(
+            "plugin mode supports {} only",
+            PLUGIN_HARNESSES.join(", ")
+        ));
     }
     let (capability, version) = adapter_contract(id)?;
     let path = format!(".tree-ring/activation/{id}-plugin.json");
@@ -1670,8 +1675,13 @@ pub(crate) fn include_plugin_bindings(
     fs: &ProjectFs,
     manifest: &mut ActivationManifest,
 ) -> Result<(), String> {
-    for id in ["codex", "claude-code"] {
+    for id in PLUGIN_HARNESSES {
         if manifest.harnesses.contains_key(id) {
+            if id == "a0lite" {
+                return Err(
+                    "a0lite requires a separate plugin binding, not a base manifest record".into(),
+                );
+            }
             continue;
         }
         let (path, bytes, record) = plugin_record(id, manifest)?;

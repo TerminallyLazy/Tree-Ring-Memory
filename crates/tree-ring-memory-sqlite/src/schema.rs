@@ -61,7 +61,7 @@ fn configure_read_only_connection(connection: &Connection) -> TreeRingResult<()>
     Ok(())
 }
 
-fn register_writer_protocol(connection: &Connection) -> TreeRingResult<()> {
+pub(crate) fn register_writer_protocol(connection: &Connection) -> TreeRingResult<()> {
     connection
         .create_scalar_function(
             WRITER_PROTOCOL_FUNCTION,

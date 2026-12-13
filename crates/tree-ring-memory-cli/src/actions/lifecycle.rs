@@ -94,6 +94,22 @@ pub fn maintain(
     store.maintain(&request).map_err(|err| err.to_string())
 }
 
+/// Called by the CLI and console. A0 Lite owns its own daily trigger.
+pub fn after_write(store: &SQLiteMemoryStore, event: &tree_ring_memory_core::MemoryEvent) {
+    if matches!(
+        event.scope.as_str(),
+        "agent" | "global" | "project" | "manual"
+    ) {
+        if let Ok(path) = store.database_path() {
+            tree_ring_memory_cli::maintain_on_activity(
+                &path,
+                event.project.as_deref(),
+                event.scope_owner(),
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tempfile::tempdir;

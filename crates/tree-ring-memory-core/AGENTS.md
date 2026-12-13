@@ -16,6 +16,10 @@ DOX keeps stable source IDs and adds a canonical source-root fingerprint in a `d
 
 Derive guidance from live, normal-sensitivity evidence in its visibility partition. Keep source links, surface conflicts and leave promotion to explicit review.
 
+`maintenance.rs` owns conservative aging and temporary expiry. Preserve source IDs,
+protected rings and retry intent. Reuse weekly consolidation for mature sources; never
+promote to heartwood automatically.
+
 ## Work Guidance
 
 Change the owning module and its existing tests; coordinate persistence or public CLI effects with sibling crates.

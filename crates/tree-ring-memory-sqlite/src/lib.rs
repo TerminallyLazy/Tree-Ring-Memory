@@ -22,6 +22,7 @@ mod search;
 mod session_recall;
 mod write;
 
+pub use lifecycle::LifecycleReport;
 pub use policy::{AuthorizationAuditEvent, PolicyGrant, PolicyMode, PolicyStatus, WriteContext};
 pub use session_recall::SessionRecallScope;
 

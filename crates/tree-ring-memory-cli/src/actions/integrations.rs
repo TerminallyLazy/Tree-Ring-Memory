@@ -306,6 +306,9 @@ pub fn activate(
         .by_id(&request.harness_id)
         .cloned()
         .ok_or_else(|| format!("unknown harness adapter: {}", request.harness_id))?;
+    if request.harness_id == "a0lite" && !request.dry_run {
+        return Err(detection.next_step);
+    }
     if request.dry_run {
         return Ok(IntegrationLifecycleActionReport {
             harness_id: detection.id,
@@ -371,6 +374,9 @@ pub fn deactivate(
     source_root: PathBuf,
     memory_root: PathBuf,
 ) -> Result<IntegrationLifecycleActionReport, String> {
+    if harness_id == "a0lite" {
+        return Err("Close A0 Lite and move only .tree-ring/activation/a0lite-plugin.json out of this checkout to withdraw the binding.".into());
+    }
     let project = ActivationProject {
         project_root: source_root,
         memory_root: memory_root.clone(),

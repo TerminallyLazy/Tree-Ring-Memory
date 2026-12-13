@@ -1,9 +1,14 @@
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, Duration, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::fmt;
 use uuid::Uuid;
 
-use crate::models::MemoryEvent;
+use crate::consolidation::{
+    consolidate_memories, period_key_for_datetime, ConsolidationPeriod, ConsolidationReport,
+    ConsolidationRequest,
+};
+use crate::models::{MemoryEvent, MemoryLink, TreeRingResult};
 use crate::sensitivity::SensitivityGuard;
 
 /// Planner request for Rust-owned maintenance.
@@ -273,10 +278,158 @@ fn default_true() -> bool {
     true
 }
 
+/// A lifecycle pass never rewrites a claim or promotes anything to heartwood.
+#[derive(Default)]
+pub struct LifecyclePlan {
+    pub moved: Vec<MemoryEvent>,
+    pub expired: Vec<String>,
+    pub weekly: Vec<ConsolidationReport>,
+}
+
+/// Explicit temporary captures expire one week after the original write, not a retry.
+pub fn temporary_expiry(created: &str) -> Option<String> {
+    DateTime::parse_from_rfc3339(created)
+        .ok()?
+        .checked_add_signed(Duration::days(7))
+        .map(|at| {
+            at.with_timezone(&Utc)
+                .to_rfc3339_opts(SecondsFormat::Micros, true)
+        })
+}
+
+pub fn plan_lifecycle(
+    events: Vec<MemoryEvent>,
+    now: DateTime<Utc>,
+) -> TreeRingResult<LifecyclePlan> {
+    let mut plan = LifecyclePlan::default();
+    let mut weeks = BTreeMap::<String, Vec<MemoryEvent>>::new();
+    let guard = SensitivityGuard::default();
+    let this_monday =
+        now.date_naive().num_days_from_ce() - now.weekday().num_days_from_monday() as i32;
+    for mut event in events {
+        if event.superseded_by.is_some()
+            || event.summary == "[REDACTED]"
+            || event.source.source_type == "consolidation"
+            || event.review.needs_review
+            || event.sensitivity != "normal"
+            || protected_memory(&event)
+            || event.ring == "seed"
+            || matches!(
+                event.event_type.as_str(),
+                "seed" | "warning" | "redacted" | "summary"
+            )
+        {
+            continue;
+        }
+        let Ok(created) = DateTime::parse_from_rfc3339(&event.created_at) else {
+            continue;
+        };
+        let created = created.with_timezone(&Utc);
+        if created > now {
+            continue;
+        }
+        if event.expires_at.is_some() {
+            let mut expiry = Vec::new();
+            plan_expiry(&event, now, &mut expiry);
+            if expiry
+                .iter()
+                .any(|a| a.action_type == MaintenanceActionType::DeleteExpired)
+                && matches!(
+                    guard.detect_memory_event_sensitivity(&event).as_deref(),
+                    Ok("normal")
+                )
+            {
+                plan.expired.push(event.id);
+            }
+            continue;
+        }
+        if event.retention != "normal"
+            || !matches!(event.ring.as_str(), "cambium" | "outer")
+            || now - created < Duration::days(7)
+        {
+            continue;
+        }
+        // Wait four complete UTC weeks after the creation week, so a daily
+        // job groups the whole ISO week, including when a host was offline.
+        let inner = this_monday - created.date_naive().num_days_from_ce() > 28;
+        if (!inner && event.ring == "outer")
+            || !matches!(
+                guard.detect_memory_event_sensitivity(&event).as_deref(),
+                Ok("normal")
+            )
+        {
+            continue;
+        }
+        if event.operation_id.is_some() && !event.links.iter().any(|l| l.link_type == "aged_from") {
+            event.links.push(MemoryLink {
+                link_type: "aged_from".into(),
+                target: event.ring.clone(),
+            });
+        }
+        event.updated_at = now.to_rfc3339_opts(SecondsFormat::Micros, true);
+        if inner {
+            event.ring = "inner".into();
+            let key = period_key_for_datetime(ConsolidationPeriod::Weekly, created);
+            weeks.entry(key).or_default().push(event);
+        } else {
+            event.ring = "outer".into();
+            plan.moved.push(event);
+        }
+    }
+    for (key, events) in weeks {
+        let mut request = ConsolidationRequest::new("weekly")?;
+        request.period_key = Some(key);
+        let report = consolidate_memories(&events, &request)?;
+        if report.candidate_count != 0 {
+            plan.weekly.push(report);
+        }
+        plan.moved.extend(events);
+    }
+    Ok(plan)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use chrono::Duration;
+
+    #[test]
+    fn aging_uses_complete_weeks_and_protects_non_candidates() {
+        let now = "2026-08-03T12:00:00Z".parse::<DateTime<Utc>>().unwrap(); // Monday
+        let make = |days| {
+            let mut e = MemoryEvent::new("Use a local orchard.", "lesson").unwrap();
+            e.created_at = (now - Duration::days(days)).to_rfc3339();
+            e
+        };
+        let mut events = vec![make(6), make(7), make(28), make(29), make(35), make(-1)];
+        for ring in ["scar", "heartwood", "seed", "inner"] {
+            let mut e = make(70);
+            e.ring = ring.into();
+            events.push(e);
+        }
+        for retention in ["durable", "user_pinned", "ephemeral", "forget_after_date"] {
+            let mut e = make(70);
+            e.retention = retention.into();
+            events.push(e);
+        }
+        let mut hidden = make(70);
+        hidden.sensitivity = "private".into();
+        let mut corrected = make(70);
+        corrected.superseded_by = Some("later".into());
+        let mut flagged = make(70);
+        flagged.review.needs_review = true;
+        let mut invalid = make(70);
+        invalid.expires_at = Some("unknown".into());
+        invalid.retention = "ephemeral".into();
+        events.extend([hidden, corrected, flagged, invalid]);
+        let plan = plan_lifecycle(events, now).unwrap();
+        assert!(plan.expired.is_empty());
+        assert_eq!(plan.moved.len(), 4);
+        assert_eq!(plan.moved.iter().filter(|e| e.ring == "outer").count(), 2);
+        assert_eq!(plan.weekly.len(), 1);
+        assert_eq!(plan.weekly[0].candidate_count, 2);
+        assert_eq!(plan.weekly[0].outputs[0].memory.ring, "inner");
+    }
 
     #[test]
     fn default_request_is_safe_dry_run() {

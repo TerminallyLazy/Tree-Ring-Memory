@@ -187,6 +187,24 @@ See the
 [plugin README](plugins/tree-ring-memory/README.md) for the platform manifests,
 commands, DOX contract flow, and certification boundary.
 
+### A0 Lite (Agent Zero Lite)
+
+The [native A0 Lite plugin](docs/integrations/a0lite.md) supports receipt-backed
+startup recall and focused search. The bundled build uses a private A0 Lite
+store for explicitly entered global preferences and overlays trusted project
+memory. Agent capture stays project-local. Build a ZIP with its Rust CLI:
+
+```sh
+python3 scripts/package-a0lite.py
+```
+
+Install the verified ZIP under A0 Lite's `plugins/` folder, then `/reload`.
+Trusted projects automatically get separate private A0 Lite memory. To use
+an initialized checkout store instead, run `/tree-ring enable` in that project.
+Send a message in a new chat, then check `/tree-ring status`. Installation by
+itself does not bind a checkout or prove recall. This adapter requires the
+0.15.16 source build for daily maintenance, not the 0.15.14 release.
+
 ### Agent Zero uses its separate plugin
 
 Agent Zero is intentionally a two-part setup. `tree-ring init` creates the
@@ -380,6 +398,7 @@ tree-ring import memories.jsonl --dry-run
 tree-ring import memories.jsonl
 tree-ring audit --audit-type sensitive
 tree-ring consolidate --period-type manual --dry-run
+tree-ring lifecycle
 tree-ring maintain
 tree-ring maintain --apply-expired --repair-fts
 tree-ring policy status
@@ -663,6 +682,48 @@ review; secret-like memories are excluded from consolidation.
 report, including on a missing root. It can apply eligible temporary-memory
 expiry, redact secret-like memories, and rebuild SQLite FTS only when explicitly
 asked through `--apply-expired`, `--apply-secret-redactions`, or `--repair-fts`.
+
+## Daily lifecycle
+
+In this 0.15.16 build, successful harness startups and CLI/console memory
+writes check the active store once per UTC day per partition. The first active
+use after downtime catches up; no daemon, remote service or extra LLM call is
+required. `TREE_RING_AUTO_MAINTAIN=0` pauses automatic passes. Ordinary recall,
+status, export and dry runs do not trigger them. [A0 Lite](docs/integrations/a0lite.md)
+checks its own layers on active turns, independently of startup recall.
+
+| Record | Automatic action |
+| --- | --- |
+| Live, normal cambium | Move to outer at seven days. |
+| Eligible cambium or outer after four full UTC weeks following the creation week | Move to inner and build deterministic weekly, source-linked indexes using the existing consolidation filters. |
+| Explicit temporary retention with a valid past expiry | Delete eligible `ephemeral` or `forget_after_date` records and their search entries. |
+| Scars, seeds, heartwood, warnings, pinned, durable, sensitive, superseded, redacted or review-required records | Leave alone. No automatic promotion to heartwood or inference of durability from age. |
+
+Without an explicit ring, `warning` defaults to scar and `seed` to seed.
+Normal retention never expires from age. `remember --event-type temporary`
+(or strict `capture` with that event type) sets seven-day ephemeral retention
+on a new cambium note. Retries do not reset the deadline. Ring movement keeps
+source IDs and provenance. Indexes are not recalled as facts. Runs save only
+the latest date and counters per hashed partition in `lifecycle_runs`, in the
+same SQLite transaction as the changes. A failed pass rolls back and retries
+on a later use without failing the original operation.
+
+Automatic passes cover the matching project and agent, or shared project,
+global and manual records in the corresponding project partition. They do not
+sweep other agents, workflows or sessions. Coordinated stores skip automatic
+writes. For an operator preview of **all partitions in the selected store**,
+including inactive ones, use:
+
+```sh
+tree-ring --json lifecycle                     # read-only counts
+tree-ring lifecycle --project orchard          # optional exact project filter
+tree-ring lifecycle --project orchard --apply  # re-evaluate and apply now
+```
+
+Explicit apply bypasses the daily schedule, not the safety checks. It requires
+coordinator authorization in coordinated stores. Run it from a scheduler only
+if maintenance while the host is idle is desired. Existing `maintain` and
+`consolidate` flags keep their independent semantics.
 
 ## Terminal Console Preview
 

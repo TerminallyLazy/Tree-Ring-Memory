@@ -12,9 +12,17 @@ main.rs parsing, shared actions, onboarding/update, evidence runners and tui; ac
 
 CLI, TUI and onboarding share action implementations. init and welcome --init preserve existing project material. Updates retain the active installation scope and verify release assets.
 
+`commands/a0lite.rs` dispatches the plugin's closed stdin event set. Reuse the
+shared preflight, scoped recall and strict capture actions; never accept a
+model-selected store, identity or coordinator capability.
+
 Doctor reports routing and receipt evidence without reading out private payloads or initializing a missing store. The console uses the same verification as status. Exact recall filters and explicit session visibility are separate modes.
 
 The terminal browser retains selection by memory ID across refreshes. Keep search text entry separate from navigation, expose full details on small screens and label diagnostic counts as snapshots.
+
+`lifecycle` previews by default. Trigger daily maintenance independently after
+successful writes and activation; failure must not invalidate a write or receipt. A0
+Lite owns its separate host trigger.
 
 ## Work Guidance
 
