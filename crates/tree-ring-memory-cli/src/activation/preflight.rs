@@ -7,8 +7,8 @@ use super::{
     manifest::{
         bridge_fingerprint, fingerprint, fingerprint_path,
         invalidate_all_receipts_for_adapter_locked, invalidate_receipts_for_adapter_locked,
-        load_manifest_locked, prune_receipts_locked, validate_manifest, write_receipt_locked,
-        ActivationManifest, ActivationReceipt,
+        load_manifest_locked, prune_receipts_locked, receipt_worker_directories, validate_manifest,
+        write_receipt_locked, ActivationManifest, ActivationReceipt,
     },
     ActivationState, SessionIdentity, ACTIVATION_PROTOCOL_VERSION, ACTIVATION_SCHEMA_VERSION,
 };
@@ -765,14 +765,8 @@ pub fn read_receipt_candidates(
 ) -> Result<Vec<Vec<u8>>, String> {
     let receipt_project = ActivationProject::from_memory_root(memory_root.to_path_buf())?;
     let project_fs = ProjectFs::open(&receipt_project)?;
-    let harness_directory =
-        std::path::PathBuf::from(".tree-ring/activation/receipts").join(harness_id);
-    let Some(workers) = project_fs.directory_entries(&harness_directory)? else {
-        return Ok(Vec::new());
-    };
     let mut candidates = Vec::new();
-    for worker in workers {
-        let worker_directory = harness_directory.join(worker);
+    for worker_directory in receipt_worker_directories(&project_fs, harness_id)? {
         let Some(entries) = project_fs.directory_entries(&worker_directory)? else {
             continue;
         };

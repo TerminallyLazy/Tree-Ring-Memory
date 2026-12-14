@@ -123,6 +123,10 @@ evidence. They never retain raw prompts, recalled content, secrets, sensitive
 values, absolute paths, or coordinator capabilities. Keep at most 100 receipts
 per harness/worker and none older than 30 days.
 
+Under each harness, receipt scans leave a regular Finder `.DS_Store` file
+untouched. Linked entries, including links at that name, still fail validation.
+Legacy worker directories remain subject to normal receipt checks.
+
 A receipt proves a privacy-safe preflight check, not durable memory creation or
 an adversarial security boundary. Durable writes remain explicit.
 

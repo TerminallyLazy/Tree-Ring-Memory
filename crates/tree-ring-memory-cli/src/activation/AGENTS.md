@@ -20,6 +20,10 @@ event; never tie maintenance success to activation.
 
 ## Work Guidance
 
+Share worker discovery for status, preflight and invalidation. Ignore a regular
+`.DS_Store` beside worker folders. Use ProjectFs to reject symlinks even at
+that name, and continue validating legacy worker directories.
+
 Keep root AGENTS.md references separate from .tree-ring guidance. Never scrape transcripts, manufacture receipts, or treat an Agent Zero marker as installed plugin capability.
 
 A0 Lite is a separate, plugin-only adapter. No init-time bridge, executable
