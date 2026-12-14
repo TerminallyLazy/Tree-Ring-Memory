@@ -22,6 +22,11 @@ Lifecycle runs commit ring changes, weekly indexes, expired temporary deletions 
 per-partition daily marker together. Automatic runs use existing open v3 stores only.
 Explicit lifecycle apply requires coordinator authorization in coordinated stores.
 
+Store only member and keeper IDs in the derived startup index. Refresh it in
+the same transaction and partition as lifecycle changes. Invalidate either
+endpoint on edit or deletion. Apply the index only to unfiltered startup
+briefs. Focused search must still find alternate wording.
+
 ## Work Guidance
 
 Exercise concurrent writes and old-session recall where relevant. Do not weaken privacy or scope checks to fill a result budget.

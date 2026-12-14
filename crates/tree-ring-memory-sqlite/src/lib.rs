@@ -1412,7 +1412,7 @@ impl<'a> MemoryRetriever<'a> {
             });
         }
         ensure_recall_deadline(deadline)?;
-        search::select(&mut results, options.limit, false);
+        search::select(&mut results, options.limit, search::Selection::Explicit);
         Ok(results)
     }
 }

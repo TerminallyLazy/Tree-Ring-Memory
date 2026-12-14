@@ -53,9 +53,15 @@ pub(crate) const CURRENT: &str = "
     AND NOT EXISTS (SELECT 1 FROM redaction_tombstones WHERE memory_id = memories.id)
     AND NOT (memories.event_type = 'summary' AND json_extract(memories.source_json, '$.type') = 'consolidation') ";
 
+pub(crate) enum Selection {
+    Startup,
+    Task,
+    Explicit,
+}
+
 /// Coalesce repeated statements inside one visibility partition, retaining
 /// original rows and provenance for audit, retry, correction and export.
-pub(crate) fn select(results: &mut Vec<crate::RecallResult>, limit: usize, startup: bool) {
+pub(crate) fn select(results: &mut Vec<crate::RecallResult>, limit: usize, mode: Selection) {
     results.sort_by(|a, b| {
         b.score
             .total_cmp(&a.score)
@@ -76,8 +82,20 @@ pub(crate) fn select(results: &mut Vec<crate::RecallResult>, limit: usize, start
             m.details.clone(),
         ))
     });
+    // Cover fresh writes between daily passes and preserve the best query match.
+    if !matches!(mode, Selection::Explicit) {
+        let plan = tree_ring_memory_core::pruning::plan_pruning(
+            results.iter().take(64).map(|r| &r.memory),
+        );
+        let omitted: std::collections::HashSet<_> = plan
+            .pairs
+            .into_iter()
+            .map(|(id, _)| id.to_owned())
+            .collect();
+        results.retain(|r| !omitted.contains(&r.memory.id));
+    }
     // An entire page of scars should not starve the latest active decision.
-    if startup && limit >= 2 && results.len() > limit {
+    if matches!(mode, Selection::Startup) && limit >= 2 && results.len() > limit {
         if !results[..limit].iter().any(is_decision) {
             if let Some(i) = (limit..results.len())
                 .filter(|&i| is_decision(&results[i]))

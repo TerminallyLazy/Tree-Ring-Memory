@@ -389,7 +389,7 @@ databases. Neither project paths nor credentials are model arguments.
 | --- | --- | --- |
 | `SessionStart` | None | JSON `state`, bounded `context`, redacted `receipt`, or a quiet skip when no store exists |
 | `Recall` | `query`: a safe phrase up to 256 bytes | `context`: safe scoped summaries, no receipt |
-| `Lifecycle` (CLI 0.15.16+) | None | UTC day, status (`applied`, `current`, `coordinated`) and counts (`outer`, `inner`, `summaries`, `deleted`); no receipt or content |
+| `Lifecycle` (CLI 0.15.16+) | None | UTC day, status (`applied`, `current`, `coordinated`) and counts (`outer`, `inner`, `summaries`, `deleted`). CLI 0.15.17 adds `pruned`, `neural_comparisons`, `sparse_comparisons`. No receipt or content. |
 | `Capture` | `checkpoint`: host-generated UUID per turn; `slot`: 1–3; `summary`: single line up to 512 bytes; `event_type`: decision, preference, lesson, warning, correction, seed or temporary (seven days, CLI 0.15.16+) | `id`, `created`; the strict capture action enforces normal sensitivity and idempotent slots |
 
 The first turn runs preflight before the model call. The extension attaches
@@ -406,7 +406,10 @@ maintenance for the current project label and alias, separately for shared
 and current agent records. A0 Lite instead sends `Lifecycle` after verifying
 its receipt, only for its own agent partition under the project alias. Each
 active layer checks again on the first turn of a new UTC day. No model tool
-controls this event. Read-only A0 Lite workers do not request it.
+controls this event. Read-only workers and chats with an isolated config
+layer skip private stores and this event. Explicit trusted checkout bindings
+remain available. Repeated summaries can share a startup slot. Pruning counts
+refer to the index for that partition and day. Receipts count delivered results.
 
 Maintenance uses a separate short-lock transaction and does not contribute
 to proof. It never runs for failed or isolated preflights, inherits no

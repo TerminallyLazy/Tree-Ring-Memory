@@ -3,7 +3,7 @@ name: tree-ring-memory
 description: Guides AI agents in using Tree Ring Memory for durable recall, project decisions, user preferences, warnings, future seeds, privacy-safe memory capture, and lifecycle-aware forgetting.
 license: MIT
 metadata:
-  version: "0.15.16"
+  version: "0.15.17"
   tags: "memory, agents, recall, privacy, projects, dox, revolve, skills, cli"
   triggers: "remember this; recall what we decided; what did we learn; tree ring memory; consolidate memory; forget this; project memory; sync DOX; sync Revolve; evidence loop; multi-agent memory"
 ---
@@ -296,7 +296,10 @@ infer an expiry for normal memory. Scars, seeds, heartwood, pinned, durable and
 review-required records are protected; heartwood still requires review.
 `tree-ring lifecycle` previews counts without writing. Explicit `--apply` can
 delete expired temporary notes; obtain approval first. In A0 Lite check
-`/tree-ring status` rather than running commands against private stores.
+`/tree-ring status` for private stores. CLI 0.15.17 groups close repeats
+in session recall using local embeddings. Pruning preserves the original
+records. Check focused recall for alternate wording and review conflicting
+facts before superseding any source.
 
 ## Event Types
 

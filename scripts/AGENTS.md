@@ -15,8 +15,10 @@ Release tag and binary version must agree. Published tarballs and plugin ZIPs re
 Keep the release binary and initialized project install within the 8 MiB certification
 budget. Check all seven marker-only harness results as skips, including A0 Lite.
 
-Verify A0 Lite aging, consolidation and expiry with synthetic portable records in the
-isolated host probe; do not modify a live store or the system clock.
+Verify A0 Lite aging, consolidation, expiry and reversible startup pruning with
+synthetic portable records in the isolated host probe. Check isolated chats,
+conflicting instructions and source preservation without changing a live store
+or the system clock.
 
 ## Work Guidance
 

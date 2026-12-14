@@ -1059,8 +1059,9 @@ fn run(cli: Cli) -> Result<(), String> {
         if cli.json {
             println!("{}", json!(report));
         } else {
-            println!("Lifecycle {} ({} UTC): {} to outer, {} to inner, {} weekly summaries, {} expired temporary deletions",
-                report.status, report.day, report.outer, report.inner, report.summaries, report.deleted);
+            println!("Lifecycle {} ({} UTC): {} to outer, {} to inner, {} weekly summaries, {} expired temporary deletions, {} repeats pruned from startup ({} neural and {} sparse comparisons)",
+                report.status, report.day, report.outer, report.inner, report.summaries, report.deleted,
+                report.pruned, report.neural_comparisons, report.sparse_comparisons);
         }
         return Ok(());
     }

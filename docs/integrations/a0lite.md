@@ -1,7 +1,7 @@
 # Tree Ring Memory for Agent Zero Lite
 
-This native plugin targets [A0 Lite](https://github.com/agent0ai/a0lite) 0.10.1
-and the Tree Ring CLI with the `a0lite` adapter (0.15.16 in this build).
+This native plugin targets [A0 Lite](https://github.com/agent0ai/a0lite) 0.10.1 and 0.11.3
+and the Tree Ring CLI with the `a0lite` adapter (0.15.17 in this build).
 It is independent of Agent Zero's `tree_ring_memory` plugin, Codex hooks and
 your selected model provider. No MCP server, Python packages or background
 recorder are required.
@@ -53,8 +53,12 @@ Send a message after `/reload`. The first turn creates a private directory at
 `$A0LITE_HOME/tree-ring-global` (normally `~/.a0lite/tree-ring-global`, mode
 0700). Only the globally installed, bundled CLI initializes and binds a new
 store there. No home or project trust is needed. `~/.tree-ring`, project files
-and CLI installations are untouched. Read-only workers do not use this layer.
-An existing incomplete or linked store is not repaired automatically.
+and CLI installations are untouched. An existing incomplete or linked store
+is not repaired automatically.
+
+Read-only workers and isolated chats (including resumed isolated chats) skip
+both private stores and automatic maintenance. A trusted project with an
+explicit checkout binding can still use its checkout store.
 
 - `/tree-ring status` shows global and project recall separately, including
   whether the current chat got each brief. Status does not start recall.
@@ -88,7 +92,7 @@ ask. Home, A0 Lite state and untrusted checkouts have no project capture.
 An unbound checkout database is left alone. An invalid explicit binding
 blocks project memory rather than redirecting a write.
 
-## Daily maintenance (plugin 0.3.0, bundled CLI 0.15.16)
+## Daily maintenance (plugin 0.4.0, bundled CLI 0.15.17)
 
 After successful startup recall the plugin checks each active layer independently,
 including on the next turn if a chat crosses UTC midnight. `/tree-ring status`
@@ -106,14 +110,25 @@ call or background recorder runs. Inactive stores catch up on the next active da
   `event_type: temporary` (seven days). Only expired temporary retention
   (`ephemeral` or `forget_after_date` with a valid expiry) qualifies for
   automatic deletion. Global preferences never receive this automatic TTL.
+- Startup recall groups repeated decisions, preferences and lessons within
+  each layer. Exact repeats need no model. Close English wording must pass
+  ordered content checks and a local embedding comparison. The Mac build
+  uses Apple's sentence model when available, with sparse word vectors as
+  a portable fallback. Neither model requires provider credentials.
+- `/tree-ring status` reports daily startup repeats pruned, neural and sparse
+  comparisons, and expired deletions separately. The first count describes
+  the daily index, not records deleted or tokens saved. Editing either source
+  invalidates a pairing. Focused recall can still match the alternate wording.
+  Use `tree-ring --json lifecycle` in a bound checkout for a read-only preview.
 
 The host submits no memory content to maintenance. Rust only touches the
 `a0lite` agent partition for that store's project alias. It never copies
 project records to global memory or operates on another worker's memories.
-Read-only hosts and coordinated stores skip automatic maintenance. Failures
+Read-only workers, isolated chats and coordinated stores skip automatic maintenance. Failures
 are reported separately and retried without disabling recall. To pause daily
 maintenance, start A0 Lite with `TREE_RING_AUTO_MAINTAIN=0`. Basic recall
-on a 0.15.15 checkout runtime does not imply maintenance support.
+still groups fresh repeats between daily checks. An older CLI may report only
+aging and expiry counts.
 
 ## Optional: use an existing checkout store instead
 

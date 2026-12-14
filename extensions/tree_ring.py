@@ -74,10 +74,15 @@ def check_store(root: Path) -> None:
         raise RuntimeError("Incomplete Tree Ring store.")
 
 
+def restricted() -> bool:
+    """Workers used readonly in A0 Lite 0.10 and use chat-local settings in 0.11."""
+    return bool(getattr(config, "readonly", False) or getattr(config, "local", None))
+
+
 def locate(layer: str) -> Path | None:
     """Choose a scope without creating it or adopting an unbound checkout database."""
     if layer == "Global":
-        return None if config.readonly else GLOBAL
+        return None if restricted() else GLOBAL
     folder = project()
     if not folder:
         return None
@@ -86,7 +91,7 @@ def locate(layer: str) -> Path | None:
         raise RuntimeError("Invalid checkout store or binding.")
     if (folder / BINDING).exists():
         return folder  # Never silently fall back on an invalid binding.
-    if config.readonly:
+    if restricted():
         return None
     key = hashlib.sha256(os.fsencode(folder)).hexdigest()
     return PROJECTS / key
@@ -194,7 +199,7 @@ def brief(layer: str, result: dict) -> str:
 async def maintain(layer: str, root: Path) -> None:
     """One check per active UTC day, even when a chat stays open overnight."""
     day = datetime.now(timezone.utc).date().isoformat()
-    if config.readonly or os.environ.get("TREE_RING_AUTO_MAINTAIN") == "0":
+    if restricted() or os.environ.get("TREE_RING_AUTO_MAINTAIN") == "0":
         return
     if root in maintenance and maintenance[root][0] == day:
         return
@@ -204,17 +209,22 @@ async def maintain(layer: str, root: Path) -> None:
             state = "paused (coordinated store)"
         elif report["status"] in ("applied", "current"):
             counts = [report[k] for k in ("outer", "inner", "summaries", "deleted")]
+            if "pruned" in report:
+                counts.extend(report[k] for k in ("pruned", "neural_comparisons", "sparse_comparisons"))
             if not all(type(n) is int and n >= 0 for n in counts):
                 raise ValueError
-            outer, inner, summaries, deleted = counts
+            outer, inner, summaries, deleted, *pruning = counts
             state = (f"{day} UTC: to outer {outer}, to inner {inner}, "
                      f"weekly summaries {summaries}, expired removed {deleted}")
-            if report["status"] == "applied" and any(counts):
+            if pruning:
+                pruned, neural, sparse = pruning
+                state += f", startup repeats pruned {pruned} (comparisons: {neural} neural, {sparse} sparse)"
+            if report["status"] == "applied" and any(counts[:5]):
                 ui.write(f"Tree Ring · {layer} maintenance {state}.")
         else:
             raise ValueError
         maintenance[root] = day, state
-    except (OSError, RuntimeError, KeyError, ValueError, TypeError):
+    except Exception:
         # Maintenance cannot withdraw an independent successful recall receipt.
         maintenance[root] = "", "deferred; retry on next turn"
         ui.write(f"Tree Ring · {layer} maintenance deferred. Check CLI >=0.15.16 and store access.", error=True)
@@ -246,9 +256,10 @@ async def start(call: Call) -> None:
             await maintain(layer, root)
             location = "private" if private(root) else "checkout"
             ui.write(f"Tree Ring · {layer} ({location}): {proof['result_count']} visible memories at startup.")
-        except (OSError, RuntimeError) as error:
+        except Exception as error:
+            # Optional recall must not block a message if the host API changes.
             active.pop(layer, None)
-            message = str(error) if isinstance(error, RuntimeError) else "Check /tree-ring status."
+            message = str(error) if isinstance(error, RuntimeError) else f"{type(error).__name__}. Check /tree-ring status."
             ui.write(f"Tree Ring · {layer} unavailable: {message}", error=True)
     if "Project" in active:
         checkpoint = str(uuid.uuid4())
@@ -336,7 +347,7 @@ def register(call: Call) -> None:
 async def status(layer: str) -> str:
     root = locate(layer)
     if not root:
-        return "off in a read-only worker" if config.readonly else "off (no trusted project here)"
+        return "off in a read-only or isolated chat" if restricted() else "off (no trusted project here)"
     if not ready(root):
         runtime(root)
         return "ready; first turn creates private memory and checks recall"
@@ -348,7 +359,7 @@ async def status(layer: str) -> str:
     chat_state = "delivered" if active.get(layer) == root else "not delivered"
     count = item.get("last_recall_result_count", "none")
     lifecycle = maintenance.get(root, ("", "pending first active turn"))[1]
-    if config.readonly or os.environ.get("TREE_RING_AUTO_MAINTAIN") == "0":
+    if restricted() or os.environ.get("TREE_RING_AUTO_MAINTAIN") == "0":
         lifecycle = "off"
     return f"{item['state']} ({location}); last recall: {count}; this chat: {chat_state}; maintenance: {lifecycle}"
 
@@ -372,7 +383,7 @@ async def command_tree_ring(args: str) -> None:
         await run(root, "integrations", "enable-plugin", "--harness", "a0lite")
         ui.write("Tree Ring bound. Start a new chat here to verify recall.")
     elif action == "prefer" and query:
-        if not session.local() or config.readonly:
+        if not session.local() or restricted():
             raise LookupError("Only the user may enter /tree-ring prefer in the interactive session.")
         root = await prepare("Global")
         if not root:

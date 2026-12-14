@@ -202,8 +202,8 @@ Install the verified ZIP under A0 Lite's `plugins/` folder, then `/reload`.
 Trusted projects automatically get separate private A0 Lite memory. To use
 an initialized checkout store instead, run `/tree-ring enable` in that project.
 Send a message in a new chat, then check `/tree-ring status`. Installation by
-itself does not bind a checkout or prove recall. This adapter requires the
-0.15.16 source build for daily maintenance, not the 0.15.14 release.
+itself does not bind a checkout or prove recall. Daily maintenance requires
+CLI 0.15.16 or newer. Reversible startup pruning requires 0.15.17.
 
 ### Agent Zero uses its separate plugin
 
@@ -685,7 +685,7 @@ asked through `--apply-expired`, `--apply-secret-redactions`, or `--repair-fts`.
 
 ## Daily lifecycle
 
-In this 0.15.16 build, successful harness startups and CLI/console memory
+Since 0.15.16, successful harness startups and CLI/console memory
 writes check the active store once per UTC day per partition. The first active
 use after downtime catches up; no daemon, remote service or extra LLM call is
 required. `TREE_RING_AUTO_MAINTAIN=0` pauses automatic passes. Ordinary recall,
@@ -695,6 +695,7 @@ checks its own layers on active turns, independently of startup recall.
 | Record | Automatic action |
 | --- | --- |
 | Live, normal cambium | Move to outer at seven days. |
+| Repeated decisions, lessons and preferences (0.15.17+) | Keep one representative in startup recall and retain the source records. |
 | Eligible cambium or outer after four full UTC weeks following the creation week | Move to inner and build deterministic weekly, source-linked indexes using the existing consolidation filters. |
 | Explicit temporary retention with a valid past expiry | Delete eligible `ephemeral` or `forget_after_date` records and their search entries. |
 | Scars, seeds, heartwood, warnings, pinned, durable, sensitive, superseded, redacted or review-required records | Leave alone. No automatic promotion to heartwood or inference of durability from age. |
@@ -724,6 +725,34 @@ Explicit apply bypasses the daily schedule, not the safety checks. It requires
 coordinator authorization in coordinated stores. Run it from a scheduler only
 if maintenance while the host is idle is desired. Existing `maintain` and
 `consolidate` flags keep their independent semantics.
+
+### How pruning works
+
+Repeated notes can fill a startup brief and crowd out unrelated decisions.
+The daily pass ranks eligible records by salience, confidence and recency,
+then builds an ID-only SQLite index for startup. Editing or deleting either
+record clears the pairing. Focused searches can still find unique wording.
+Export keeps every source, and ordinary `tree-ring recall` retains its existing
+filters. Pruning never grants permission to delete a source or resolve a conflict.
+
+Only short, normal-retention summaries within the same project, scope, owner,
+event type, source type and tags can pair. Records with details, quotes,
+corrections or explicit expiry stay separate. Exact repeats need no model.
+For close wording, the planner first checks ordered terms, including negations,
+values and conditions. It recognizes a small set of English wording variants.
+For example, “Run the full test suite before deployment” can match “Run the
+complete test suite before deployment.” Changing “before” to “after” blocks
+the match regardless of the embedding score.
+
+On macOS the planner uses the installed English sentence embedding from
+Natural Language for up to 32 comparisons per pass. If unavailable or over
+budget it uses sparse word vectors. Both require cosine similarity of at least
+0.85. No text or vectors go to a service or persist in the index. Session
+briefs also check the top 64 candidates for repeats between passes.
+`tree-ring --json lifecycle` previews the number of redundant startup rows
+(`pruned`), separately from expired deletions (`deleted`), with comparison
+counts for each method. `TREE_RING_AUTO_MAINTAIN=0` pauses automatic writes.
+Read-only session ranking still operates.
 
 ## Terminal Console Preview
 
