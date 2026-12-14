@@ -84,7 +84,12 @@ async def probe(project: Path, cli: Path) -> None:
         await commands.run("tree-ring prefer Prefer amber widgets in Orchard examples.")
     finally:
         box.boxes.pop()
+    finder = receipts_home / ".DS_Store"
+    finder.write_bytes(b"Finder metadata")
     await global_only("fresh home chat")
+    assert "active (private)" in await tree_ring.status("Global")
+    assert finder.read_bytes() == b"Finder metadata"
+    print("PASS: Finder metadata beside worker folders leaves fresh global recall and status active")
     chat.save()
     previous = chat.meta["id"]
     chat.new()

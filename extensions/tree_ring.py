@@ -146,6 +146,9 @@ async def run(root: Path, *args: str, payload: dict | None = None) -> dict:
         data = json.loads(result.stdout)
         if isinstance(data, dict):
             return data
+    except subprocess.CalledProcessError as error:
+        if (error.stderr or b"").strip() == b"activation preflight storage unavailable":
+            raise RuntimeError("Startup recall could not access the store or its receipts. Check /tree-ring status.") from None
     except (OSError, subprocess.SubprocessError, ValueError):
         pass  # CLI diagnostics may include private data. Do not forward them to chat.
     raise RuntimeError("Tree Ring request failed. Check CLI >=0.15.16, the binding and tree-ring doctor.")

@@ -1,7 +1,7 @@
 # Tree Ring Memory for Agent Zero Lite
 
 This native plugin targets [A0 Lite](https://github.com/agent0ai/a0lite) 0.10.1 and 0.11.3
-and the Tree Ring CLI with the `a0lite` adapter (0.15.17 in this build).
+and the Tree Ring CLI with the `a0lite` adapter (0.15.18 in this build).
 It is independent of Agent Zero's `tree_ring_memory` plugin, Codex hooks and
 your selected model provider. No MCP server, Python packages or background
 recorder are required.
@@ -92,7 +92,12 @@ ask. Home, A0 Lite state and untrusted checkouts have no project capture.
 An unbound checkout database is left alone. An invalid explicit binding
 blocks project memory rather than redirecting a write.
 
-## Daily maintenance (plugin 0.4.0, bundled CLI 0.15.17)
+Opening a receipt folder in Finder can create a `.DS_Store` file. Plugin
+0.4.1 bundles a CLI that ignores it. To update an older GitHub install, run
+`/plugins update terminallylazy/tree_ring_memory` and reload if needed.
+No store reset or new binding is needed.
+
+## Daily maintenance
 
 After successful startup recall the plugin checks each active layer independently,
 including on the next turn if a chat crosses UTC midnight. `/tree-ring status`

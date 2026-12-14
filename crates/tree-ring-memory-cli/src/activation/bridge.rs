@@ -514,6 +514,15 @@ impl ProjectFs {
         Ok(bytes)
     }
 
+    /// Check incidental metadata without reading its bytes or following links.
+    pub(crate) fn check_regular_file_if_present(&self, relative: &Path) -> Result<(), String> {
+        self.ensure_root_binding()?;
+        if let Some(target) = self.resolve_target_optional(relative, false)? {
+            target.entry_identity_optional()?;
+        }
+        self.ensure_root_binding()
+    }
+
     fn ensure_root_binding(&self) -> Result<(), String> {
         let current = open_project_root_no_follow(&self.project_root)
             .map_err(|_| "activation project root changed during bridge update".to_string())?;
@@ -1201,6 +1210,10 @@ impl ProjectFs {
     }
 
     pub(crate) fn read_optional(&self, _relative: &Path) -> Result<Option<Vec<u8>>, String> {
+        Err("bridge access requires descriptor-relative no-follow filesystem support".to_string())
+    }
+
+    pub(crate) fn check_regular_file_if_present(&self, _relative: &Path) -> Result<(), String> {
         Err("bridge access requires descriptor-relative no-follow filesystem support".to_string())
     }
 

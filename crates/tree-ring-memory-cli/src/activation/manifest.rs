@@ -272,13 +272,8 @@ pub(crate) fn invalidate_receipts_for_adapter_locked(
         return Err("receipt contract fingerprint is invalid".to_string());
     }
     validate_identifier("store id", store_id)?;
-    let directory = receipt_harness_directory(harness_id);
-    let Some(workers) = project_fs.directory_entries(&directory)? else {
-        return Ok(0);
-    };
     let mut removed = 0;
-    for worker in workers {
-        let worker_directory = directory.join(&worker);
+    for worker_directory in receipt_worker_directories(project_fs, harness_id)? {
         let Some(entries) = project_fs.directory_entries(&worker_directory)? else {
             continue;
         };
@@ -317,14 +312,8 @@ pub(crate) fn invalidate_all_receipts_for_adapter_locked(
     project_fs: &ProjectFs,
     harness_id: &str,
 ) -> Result<usize, String> {
-    validate_identifier("harness id", harness_id)?;
-    let directory = receipt_harness_directory(harness_id);
-    let Some(workers) = project_fs.directory_entries(&directory)? else {
-        return Ok(0);
-    };
     let mut removed = 0;
-    for worker in workers {
-        let worker_directory = directory.join(&worker);
+    for worker_directory in receipt_worker_directories(project_fs, harness_id)? {
         let Some(entries) = project_fs.directory_entries(&worker_directory)? else {
             continue;
         };
@@ -406,6 +395,29 @@ fn receipt_harness_directory(harness_id: &str) -> PathBuf {
     PathBuf::from(".tree-ring")
         .join(RECEIPTS_DIRECTORY)
         .join(harness_id)
+}
+
+/// Finder writes a file among worker directories. Reject links even at that
+/// name, and keep checking all other entries, including legacy worker names.
+pub(crate) fn receipt_worker_directories(
+    project_fs: &ProjectFs,
+    harness_id: &str,
+) -> Result<Vec<PathBuf>, String> {
+    validate_identifier("harness id", harness_id)?;
+    let directory = receipt_harness_directory(harness_id);
+    let mut workers = Vec::new();
+    for name in project_fs
+        .directory_entries(&directory)?
+        .unwrap_or_default()
+    {
+        let path = directory.join(&name);
+        if name == ".DS_Store" {
+            project_fs.check_regular_file_if_present(&path)?;
+        } else {
+            workers.push(path);
+        }
+    }
+    Ok(workers)
 }
 
 fn receipt_relative_directory(harness_id: &str, worker_fingerprint: &str) -> PathBuf {
@@ -1049,6 +1061,32 @@ mod tests {
             1
         );
         assert!(receipt_files(&root).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn receipt_scan_ignores_only_regular_finder_metadata() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("project/.tree-ring");
+        fs::create_dir_all(&root).unwrap();
+        let receipt = fixture_receipt(Utc::now());
+        write_receipt(&root, &receipt).unwrap();
+        let harness = root.join("activation/receipts/codex");
+        let metadata = harness.join(".DS_Store");
+        fs::write(&metadata, b"metadata").unwrap();
+        let scan = || crate::activation::preflight::read_receipt_candidates(&root, "codex");
+        assert_eq!(scan().unwrap().len(), 1);
+        let project_fs = open_receipt_store(&root).unwrap();
+        let _lock = project_fs.lock_manifest().unwrap();
+        assert_eq!(
+            invalidate_all_receipts_for_adapter_locked(&project_fs, "codex").unwrap(),
+            1
+        );
+        assert_eq!(fs::read(&metadata).unwrap(), b"metadata");
+        fs::remove_file(&metadata).unwrap();
+        symlink(temp.path(), &metadata).unwrap();
+        assert!(scan().is_err());
+        assert!(invalidate_all_receipts_for_adapter_locked(&project_fs, "codex").is_err());
     }
 
     #[cfg(unix)]
