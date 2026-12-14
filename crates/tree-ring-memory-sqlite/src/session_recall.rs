@@ -79,6 +79,21 @@ impl MemoryRetriever<'_> {
              ",
         );
         sql.push_str(search::CURRENT);
+        // Free slots before the bounded candidate page. A focused search
+        // may match only the alternate wording, so always search every source.
+        if fts.is_none() && crate::lifecycle::has_pruning(&self.store.connection)? {
+            sql.push_str(
+                " AND NOT EXISTS (
+                SELECT 1 FROM recall_pruning p JOIN memories k ON k.id=p.keeper
+                WHERE p.member=memories.id AND k.project IS memories.project
+                    AND k.scope=memories.scope AND k.event_type=memories.event_type
+                    AND (k.scope!='agent' OR k.agent_profile IS memories.agent_profile)
+                    AND k.superseded_by IS NULL AND k.expires_at IS NULL
+                    AND k.sensitivity='normal' AND k.retention='normal'
+                    AND NOT EXISTS (SELECT 1 FROM redaction_tombstones WHERE memory_id=k.id)
+            ) ",
+            );
+        }
         sql.push_str(
             " AND (
                 memories.scope IN ('global', 'project', 'tool', 'eval', 'manual', 'dox', 'revolve')
@@ -149,7 +164,13 @@ impl MemoryRetriever<'_> {
             )?);
         }
         ensure_recall_deadline(Some(deadline))?;
-        search::select(&mut results, limit, fts.is_none());
+        let mode = if fts.is_none() {
+            search::Selection::Startup
+        } else {
+            search::Selection::Task
+        };
+        search::select(&mut results, limit, mode);
+        ensure_recall_deadline(Some(deadline))?;
         Ok(results)
     }
 }

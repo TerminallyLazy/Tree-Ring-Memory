@@ -5,7 +5,9 @@ use rusqlite::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::Path;
-use tree_ring_memory_core::{maintenance::plan_lifecycle, TreeRingError, TreeRingResult};
+use tree_ring_memory_core::{
+    maintenance::plan_lifecycle, pruning::plan_pruning, TreeRingError, TreeRingResult,
+};
 
 use crate::{
     find_consolidation_on_connection, insert_consolidation_record, policy, schema, search,
@@ -74,12 +76,59 @@ pub struct LifecycleReport {
     pub inner: usize,
     pub summaries: usize,
     pub deleted: usize,
+    #[serde(default)]
+    pub pruned: usize,
+    #[serde(default)]
+    pub neural_comparisons: usize,
+    #[serde(default)]
+    pub sparse_comparisons: usize,
+}
+
+// Derived startup index only. Any writer (including an older CLI) changing
+// either endpoint invalidates the pair. No new memory state or export format.
+fn refresh_pruning(tx: &Transaction<'_>, pairs: &[(String, String)]) -> TreeRingResult<()> {
+    if pairs.is_empty() {
+        return Ok(());
+    }
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS recall_pruning (
+            member TEXT PRIMARY KEY, keeper TEXT NOT NULL CHECK(member <> keeper)
+         );
+         CREATE INDEX IF NOT EXISTS pruning_keeper ON recall_pruning(keeper);
+         CREATE TRIGGER IF NOT EXISTS pruning_update AFTER UPDATE ON memories BEGIN
+            DELETE FROM recall_pruning WHERE member=OLD.id OR keeper=OLD.id;
+         END;
+         CREATE TRIGGER IF NOT EXISTS pruning_delete AFTER DELETE ON memories BEGIN
+            DELETE FROM recall_pruning WHERE member=OLD.id OR keeper=OLD.id;
+         END;",
+    )
+    .map_err(sqlite_error_from_rusqlite)?;
+    let mut insert = tx
+        .prepare("INSERT OR REPLACE INTO recall_pruning(member, keeper) VALUES (?, ?)")
+        .map_err(sqlite_error_from_rusqlite)?;
+    for (member, keeper) in pairs {
+        insert
+            .execute(params![member, keeper])
+            .map_err(sqlite_error_from_rusqlite)?;
+    }
+    Ok(())
 }
 
 enum Schedule<'a> {
     Daily { agent: Option<&'a str> },
     Preview,
     Apply,
+}
+
+const PARTITION: &str = "(?1 OR project IS ?2)
+    AND (?3 OR (scope='agent' AND agent_profile=?4)
+        OR (?4 IS NULL AND scope IN ('global','project','manual')))";
+
+pub(crate) fn has_pruning(connection: &Connection) -> TreeRingResult<bool> {
+    connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='recall_pruning')",
+        [], |row| row.get(0),
+    ).map_err(sqlite_error_from_rusqlite)
 }
 
 impl SQLiteMemoryStore {
@@ -188,49 +237,57 @@ impl SQLiteMemoryStore {
                 return Err(error);
             }
         }
+        let agent = match schedule {
+            Schedule::Daily { agent } => agent,
+            _ => None,
+        };
+        let partition = params![
+            key.is_none() && project.is_none(),
+            project,
+            key.is_none(),
+            agent
+        ];
         let events = {
-            let agent = match schedule {
-                Schedule::Daily { agent } => agent,
-                _ => None,
-            };
             let mut query = tx
-                .prepare(
+                .prepare(&format!(
                     "SELECT raw_json, id, project, scope, agent_profile FROM memories
                  WHERE superseded_by IS NULL AND sensitivity='normal'
-                   AND (ring IN ('cambium','outer') OR expires_at IS NOT NULL)
-                   AND (?1 OR project IS ?2)
-                   AND (?3 OR (scope='agent' AND agent_profile=?4)
-                           OR (?4 IS NULL AND scope IN ('global','project','manual')))",
-                )
+                   AND (ring IN ('cambium','outer') OR expires_at IS NOT NULL
+                        OR (ring='inner' AND event_type IN ('decision','lesson','preference')))
+                   AND NOT EXISTS (SELECT 1 FROM redaction_tombstones WHERE memory_id=memories.id)
+                   AND {PARTITION}
+                 ORDER BY salience DESC, confidence DESC, created_at DESC, id",
+                ))
                 .map_err(sqlite_error_from_rusqlite)?;
             let rows = query
-                .query_map(
-                    params![
-                        key.is_none() && project.is_none(),
-                        project,
-                        key.is_none(),
-                        agent
-                    ],
-                    |row| {
-                        let event = search::event_from_row(row)?;
-                        if let Ok(e) = &event {
-                            // Do not act on a corrupt payload that points outside the selected partition.
-                            if e.id != row.get::<_, String>(1)?
-                                || e.project != row.get::<_, Option<String>>(2)?
-                                || e.scope != row.get::<_, String>(3)?
-                                || e.agent_profile != row.get::<_, Option<String>>(4)?
-                            {
-                                return Ok(Err(TreeRingError::Validation(
-                                    "inconsistent lifecycle identity".into(),
-                                )));
-                            }
+                .query_map(partition, |row| {
+                    let event = search::event_from_row(row)?;
+                    if let Ok(e) = &event {
+                        // Do not act on a corrupt payload that points outside the selected partition.
+                        if e.id != row.get::<_, String>(1)?
+                            || e.project != row.get::<_, Option<String>>(2)?
+                            || e.scope != row.get::<_, String>(3)?
+                            || e.agent_profile != row.get::<_, Option<String>>(4)?
+                        {
+                            return Ok(Err(TreeRingError::Validation(
+                                "inconsistent lifecycle identity".into(),
+                            )));
                         }
-                        Ok(event)
-                    },
-                )
+                    }
+                    Ok(event)
+                })
                 .map_err(sqlite_error_from_rusqlite)?;
             search::collect_rows(rows)?
         };
+        let pruning = plan_pruning(&events);
+        report.pruned = pruning.pairs.len();
+        report.neural_comparisons = pruning.neural_comparisons;
+        report.sparse_comparisons = pruning.sparse_comparisons;
+        let pairs: Vec<_> = pruning
+            .pairs
+            .into_iter()
+            .map(|(member, keeper)| (member.to_owned(), keeper.to_owned()))
+            .collect();
         let plan = plan_lifecycle(events, now)?;
         for event in &plan.moved {
             if event.ring == "outer" {
@@ -269,6 +326,19 @@ impl SQLiteMemoryStore {
                 insert_consolidation_record(&tx, &weekly, &ids)?;
             }
         }
+        if apply {
+            if has_pruning(&tx)? {
+                tx.execute(
+                    &format!(
+                        "DELETE FROM recall_pruning WHERE member IN
+                    (SELECT id FROM memories WHERE {PARTITION})"
+                    ),
+                    partition,
+                )
+                .map_err(sqlite_error_from_rusqlite)?;
+            }
+            refresh_pruning(&tx, &pairs)?;
+        }
         if let Some(key) = key {
             tx.execute(
                 "INSERT OR REPLACE INTO lifecycle_runs (partition, day, counts) VALUES (?, ?, ?)",
@@ -293,6 +363,68 @@ mod tests {
         e.project = Some("orchard".into());
         e.agent_profile = Some(agent.into());
         e
+    }
+
+    #[test]
+    fn startup_pruning_is_scoped_reversible_and_preserves_search_and_sources() {
+        use crate::{MemoryRetriever, SessionRecallScope};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().canonicalize().unwrap().join("memory.sqlite");
+        let mut store = SQLiteMemoryStore::open(&path).unwrap();
+        let mut leader = old_note("alice");
+        leader.summary = "Always run the full test suite before deploying to production.".into();
+        leader.salience = 0.9;
+        let mut repeat = old_note("alice");
+        repeat.summary = leader.summary.replace("full", "complete");
+        let mut other = old_note("bob");
+        other.summary = leader.summary.clone();
+        let mut conflict = old_note("alice");
+        conflict.summary = leader.summary.replace("before", "after");
+        store
+            .put_many(&[leader.clone(), repeat.clone(), other, conflict.clone()])
+            .unwrap();
+        let brief = |store: &SQLiteMemoryStore, query| {
+            MemoryRetriever::new(store)
+                .recall_for_session_timeout(
+                    query,
+                    &SessionRecallScope {
+                        project: "orchard",
+                        project_alias: None,
+                        agent_profile: "alice",
+                        workflow_id: "new",
+                        session_id: "new",
+                    },
+                    8,
+                    std::time::Duration::from_secs(5),
+                )
+                .unwrap()
+                .into_iter()
+                .map(|r| r.memory.id)
+                .collect::<Vec<_>>()
+        };
+        let mut ro = SQLiteMemoryStore::open_read_only(&path).unwrap();
+        assert_eq!(ro.lifecycle(None, false).unwrap().pruned, 1);
+        assert!(!has_pruning(&ro.connection).unwrap());
+        assert_eq!(brief(&ro, None), [leader.id.clone(), conflict.id.clone()]);
+        let pass =
+            SQLiteMemoryStore::daily_lifecycle(&path, Some("orchard"), Some("alice")).unwrap();
+        assert_eq!(pass.pruned, 1);
+        assert_eq!(pass.neural_comparisons + pass.sparse_comparisons, 1);
+        let count = || count_query(&ro.connection, "SELECT count(*) FROM recall_pruning").unwrap();
+        assert_eq!(count(), 1);
+        assert_eq!(brief(&ro, None), [leader.id.clone(), conflict.id]);
+        assert_eq!(brief(&ro, Some("complete")), [repeat.id.clone()]);
+        assert_eq!(ro.get(&repeat.id).unwrap().unwrap().summary, repeat.summary);
+        leader.summary = "Use a separate queue for release builds.".into();
+        store.put(&leader).unwrap();
+        assert_eq!(count(), 0);
+        assert_eq!(brief(&ro, None).len(), 3);
+        leader.summary = repeat.summary.clone();
+        store.put(&leader).unwrap();
+        assert_eq!(store.lifecycle(None, true).unwrap().pruned, 1);
+        store.delete(&leader.id).unwrap();
+        assert_eq!(count(), 0);
+        assert!(brief(&ro, None).contains(&repeat.id));
     }
 
     #[test]

@@ -20,6 +20,11 @@ Derive guidance from live, normal-sensitivity evidence in its visibility partiti
 protected rings and retry intent. Reuse weekly consolidation for mature sources; never
 promote to heartwood automatically.
 
+`pruning.rs` groups only compatible, live summaries within an owner partition.
+Keep ordered meaning checks ahead of similarity. `embedding.m` uses macOS
+Natural Language when available. Keep the local sparse fallback and never
+send summaries to a service or treat similarity as authorization to delete.
+
 ## Work Guidance
 
 Change the owning module and its existing tests; coordinate persistence or public CLI effects with sibling crates.

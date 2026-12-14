@@ -23,6 +23,8 @@ The terminal browser retains selection by memory ID across refreshes. Keep searc
 `lifecycle` previews by default. Trigger daily maintenance independently after
 successful writes and activation; failure must not invalidate a write or receipt. A0
 Lite owns its separate host trigger.
+Report pruned startup repeats and embedding comparisons separately from
+temporary deletions. Keep the lifecycle response free of source data.
 
 ## Work Guidance
 

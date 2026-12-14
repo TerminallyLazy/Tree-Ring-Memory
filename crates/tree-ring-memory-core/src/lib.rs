@@ -4,6 +4,7 @@ pub mod dox;
 pub mod import_export;
 pub mod maintenance;
 pub mod models;
+pub mod pruning;
 pub mod quality;
 pub mod recall;
 pub mod revolve;

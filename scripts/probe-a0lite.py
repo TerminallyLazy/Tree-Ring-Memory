@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 NAME = "terminallylazy/tree_ring_memory"
 
@@ -18,6 +19,7 @@ async def probe(project: Path, cli: Path) -> None:
 
     extensions.load()
     from extensions import agent, chat, input as box, llm, skills, tools
+    from plugins.terminallylazy.tree_ring_memory.extensions import tree_ring
 
     assert NAME in [p.name for p in plugins.loaded]
     assert commands.find("tree-ring") and "tree-ring-memory" in skills.discover()
@@ -66,6 +68,10 @@ async def probe(project: Path, cli: Path) -> None:
     await refused("tree-ring enable")
     await refused("tree-ring prefer Unapproved preference")
     assert not private.exists()
+    with patch.object(tree_ring, "locate", side_effect=AttributeError("host changed")):
+        await agent.turn("memory unavailable")
+        assert agent.messages[-1]["content"] == "done" and "tree_ring_recall" not in tools.list_tools()
+    chat.new()
     await agent.turn("outside a project")
     assert "tree_ring_recall" in tools.list_tools() and "tree_ring_capture" not in tools.list_tools()
     assert private.stat().st_mode & 0o777 == 0o700
@@ -85,11 +91,16 @@ async def probe(project: Path, cli: Path) -> None:
     assert chat.load(previous) and "tree_ring_recall" not in tools.list_tools()
     await agent.turn("resume")
     assert "amber widgets" in str(agent.messages[-2])
-    config.readonly = True
-    chat.new()
-    await agent.turn("read-only client")
-    assert "tree_ring_recall" not in tools.list_tools() and "amber widgets" not in str(agent.messages)
-    config.readonly = False
+    with patch.object(config, "readonly", True, create=True):
+        chat.new()
+        await agent.turn("read-only client")
+        assert "tree_ring_recall" not in tools.list_tools() and "amber widgets" not in str(agent.messages)
+    if hasattr(config, "local"):
+        with patch.object(chat, "isolated", True):
+            chat.new()
+            assert config.local
+            await agent.turn("isolated client")
+            assert "tree_ring_recall" not in tools.list_tools() and "amber widgets" not in str(agent.messages)
     os.chdir(project)
     await global_only("uninitialized")
     assert not (project / ".tree-ring").exists()
@@ -114,11 +125,14 @@ async def probe(project: Path, cli: Path) -> None:
     await commands.run("tree-ring enable")
     await commands.run("tree-ring status")
     assert not proofs.exists()
-    # Backdate two synthetic rows via the portable import contract. No clock
+    # Backdate synthetic rows via the portable import contract. No clock
     # changes or direct writes to SQLite, and no automatic pass until startup.
     os.environ["TREE_RING_AUTO_MAINTAIN"] = "0"
-    for event in ("lesson", "temporary"):
-        tree("remember", f"Orchard {event} fixture.", "--event-type", event,
+    original = "Always run the full test suite before deploying to production."
+    statements = [original, original.replace("full", "complete"), original.replace("before", "after")]
+    for text in [*statements, "Orchard temporary fixture."]:
+        event = "lesson" if text in statements else "temporary"
+        tree("remember", text, "--event-type", event,
              "--scope", "agent", "--agent-profile", "a0lite")
     del os.environ["TREE_RING_AUTO_MAINTAIN"]
     records = [json.loads(line) for line in tree("export").splitlines()]
@@ -132,7 +146,7 @@ async def probe(project: Path, cli: Path) -> None:
     fixture.write_text("".join(json.dumps(row) + "\n" for row in records))
     tree("import", str(fixture), "--replace-existing")
     pending = json.loads(tree("--json", "lifecycle"))
-    assert pending["inner"] == pending["summaries"] == pending["deleted"] == 1, pending
+    assert pending["inner"] == 3 and pending["summaries"] == pending["deleted"] == pending["pruned"] == 1, pending
     nested = project / "src"
     nested.mkdir()
     os.chdir(nested)
@@ -149,9 +163,14 @@ async def probe(project: Path, cli: Path) -> None:
     persisted = [json.loads(line)["memory"] for line in tree("export").splitlines()[1:]]
     assert not any(e["event_type"] == "temporary" for e in persisted)
     assert {e["event_type"] for e in persisted if e["ring"] == "inner"} == {"lesson", "summary"}
+    assert {e["summary"] for e in persisted if e["event_type"] == "lesson"} == set(statements)
+    assert "startup repeats pruned 1" in await tree_ring.status("Project")
+    print(f"PASS: one repeat pruned, all sources preserved, neural={pending['neural_comparisons']}, sparse={pending['sparse_comparisons']}")
     print("PASS: host lifecycle aged, consolidated and removed only the expired temporary fixture")
     chat.new()
     new = await save("Orchard uses green widgets.")
+    brief = str(agent.messages[1])
+    assert sum(text in brief for text in statements[:2]) == 1 and statements[2] in brief
     assert "blue widgets" in str(agent.messages[1])
     assert "blue widgets" not in str(agent.messages[0])
     tree("supersede", old, new)
